@@ -1,4 +1,4 @@
-"""Invoke T4 exports in Unicorn with a virtual flash, display and file slots."""
+"""Invoke T5 exports in Unicorn with a virtual flash, display and file slots."""
 
 import math
 
@@ -240,6 +240,9 @@ def demo():
     assert m.tap(780, 180)
     m.display("meter")
     assert abs(m.r(0x43060730, "d") - 2.0) < 0.0001
+    assert m.tap(763, 562)
+    m.ui()
+    m.screen("reset")
     assert m.tap(935, 560)
     m.display("exit")
     m.scene(18)

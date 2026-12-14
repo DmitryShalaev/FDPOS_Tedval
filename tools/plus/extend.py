@@ -1,5 +1,5 @@
-"""T4 panel linking. No donor bootstrap, runtime code installer or PC loader.
-Only the validated DSP routines/constants used by T4 are copied in place.
+"""T5 panel linking. No donor bootstrap, runtime code installer or PC loader.
+Only the validated DSP routines/constants used by T5 are copied in place.
 """
 
 import struct
@@ -96,13 +96,13 @@ def augment(buf, donor, verbose=False):
     # state that occupies the same RAM as R41's one-shot startup code.
     for a, b in [
         (0x61258, 0x61432),
-        (0x61C96, 0x62534),
+        (0x61EB8, 0x62534),
         (0x62588, 0x6258D),
-        (0x6266C, 0x62770),
+        (0x62710, 0x62748),
         (0x628A2, 0x62E30),
     ]:
         bank(a, b, 0x43061000, 0x20020)
-    # Thumb-2 literal tail call from R41 battery and rise/fall numeric cores
+    # Thumb-2 literal tail call from the R41 rise/fall numeric core
     # to the instrument's text renderer in the new panel.
     i = 0x43061964 - EXT
     struct.pack_into("<HHI", body, i, 0xF8DF, 0xF000, p["indicator"])
@@ -142,10 +142,10 @@ def augment(buf, donor, verbose=False):
     ):
         jump(a, name, False)
     check(buf[A + 0x80AA0 : A + 0x80AB3] == b"FDPOS_0.2.7_Bode_T3", "T3 tag")
-    buf[A + 0x80AA0 : A + 0x80AB3] = b"FDPOS_0.2.7_Plus_T4"
+    buf[A + 0x80AA0 : A + 0x80AB3] = b"FDPOS_0.2.7_Plus_T5"
     if verbose:
         print(
-            "T4 gate",
+            "T5 gate",
             len(gate),
             "native UI",
             len(panel),

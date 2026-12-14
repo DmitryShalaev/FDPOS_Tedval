@@ -1,18 +1,20 @@
 # FDPOS_Tedval for the FNIRSI DPOS350P
 
-## Plus T4 · experimental fork
+## Plus T5 · experimental fork
 
-[Build and tests](docs/plus-t4.md) · [Руководство на русском](docs/plus-t4-ru.md) · [T4 test ISO](testing/plus-t4/DPOS350P_Plus_T4.iso) · [Emulator captures](docs/evidence/plus-t4/)
+[Build and tests](docs/plus-t5.md) · [Руководство на русском](docs/plus-t5-ru.md) · [T5 test ISO](testing/plus-t5/DPOS350P_Plus_T5.iso) · [Emulator captures](docs/evidence/plus-t5/)
 
-This DPOS350P candidate fixes invalid Bode readings when a sweep starts at 10 Hz. It adds eight cursor pages, Russian menus, a two-channel voltmeter, trigger filters, battery and timing readouts, optional setup restoration and a generator calibration wizard.
+This DPOS350P candidate fixes invalid Bode readings when a sweep starts at 10 Hz. It adds eight cursor pages, Russian menus, a two-channel voltmeter, trigger filters, rise and fall times, optional setup restoration and a generator calibration wizard.
 
-**Tested in ARM emulation only.** Read the [hardware limitations and generator precautions](docs/plus-t4.md) before considering installation. Run `python -B tools/build-plus.py --check` with the two verified inputs and the documented toolchain.
+In T5, [Reset MIN/MAX](docs/evidence/plus-t5/reset.png) starts both channels from fresh measurements and discards any unfinished average. The [plot](docs/evidence/plus-t5/scope.png) is free of the battery overlay. The standard status icon remains.
+
+**Tested in ARM emulation only.** Read the [hardware limitations and generator precautions](docs/plus-t5.md) before considering installation. Run `python -B tools/build-plus.py --check` with the two verified inputs and the documented toolchain.
 
 ## Upstream FDPOS_Tedval
 
 [![Open simulator](docs/art/simulator.svg)](https://valitovtimur.github.io/FDPOS_Tedval/simulator/) &nbsp; [![Mirror & Control](docs/art/mirror-control.svg)](https://valitovtimur.github.io/FDPOS_Tedval/) &nbsp; [![Firmware and illustrated guides](docs/art/firmware-guides.svg)](#firmware-and-illustrated-guides)
 
-> **Upstream v0.2.7** targets the English interface. Its guides, hardware review and hosted simulator cover the upstream build. The Plus T4 fork adds Russian menu data and bilingual panels.
+> **Upstream v0.2.7** targets the English interface. Its guides, hardware review and hosted simulator cover the upstream build. The Plus T5 fork adds Russian menu data and bilingual panels.
 
 **Try the simulator without a scope.** It starts with two virtual signals. Choose a published firmware version from the list, then open **Function → Math**. Each version has its own saved settings. [v0.1.18](https://valitovtimur.github.io/FDPOS_Tedval/simulator/?firmware=v0.1.18) · [v0.1.11](https://valitovtimur.github.io/FDPOS_Tedval/simulator/?firmware=v0.1.11) · [v0.1.9](https://valitovtimur.github.io/FDPOS_Tedval/simulator/?firmware=v0.1.9)
 

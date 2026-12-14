@@ -1,4 +1,4 @@
-"""Trace exported T4 ARM functions from the ISO. Run with assertions enabled.
+"""Trace exported T5 ARM functions from the ISO. Run with assertions enabled.
 FAT files, ADC, scope samples, timers and physical generator I/O are virtual.
 """
 
@@ -6,7 +6,7 @@ import math
 import struct
 import zlib
 
-from unicorn import UC_HOOK_BLOCK, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import (
     UC_ARM_REG_D0,
     UC_ARM_REG_PC,
@@ -21,14 +21,14 @@ from unicorn.arm_const import (
 
 from plus.armtest import BASE, GEN, RET, SP, SYS, TOUCH
 from plus.extend import DISK, END, EXT
-from plus.lab import Rig, g, p, panel
-from plus.pack import T4_SHA, sha
+from plus.lab import VRAM, Rig, g, p, panel
+from plus.pack import PLUS_SHA, sha
 from plus.paths import OUT
 
 if not __debug__:
     raise SystemExit("Run without -O")
 block = OUT.read_bytes()
-assert T4_SHA == sha(block)
+assert PLUS_SHA == sha(block)
 GEN0 = GEN + 0x2EFC
 tick = 0x42E68CD8
 T = 0x4305DCC0
@@ -68,9 +68,10 @@ def rig(files=None, watch=False):
                 (0x606D0, 0x60820),
                 (0x61258, 0x61432),
                 (0x61964, 0x6196C),
-                (0x61C96, 0x62534),
+                (0x61EB8, 0x62534),
                 (0x62588, 0x6258D),
-                (0x6266C, 0x62798),
+                (0x62710, 0x62748),
+                (0x62770, 0x62798),
                 (0x628A2, 0x62E30),
             )
         ]
@@ -158,15 +159,18 @@ def meter():
     m.ui("pre")
     m.ui()
     near(m.r(V + 32, "d"), (0.5 - 1 / 63))
-    m.tap(763, 562)
-    near(m.r(V + 64, "d"), m.r(V + 32, "d"))
-    near(m.r(V + 72, "d"), m.r(V + 32, "d"))
+    assert m.tap(763, 562)
+    for b in (V, V + 128):
+        assert not m.r(b + 120, "B") and not m.r(b + 122, "B")
     m.tap(421, 560)
     assert m.r(0x430606F8, "I") == 1
     for j in range(4):
         m.signals([[251 * 64 + 1008 * j] * 1000, [251 * 64] * 1000])
         m.ui()
-    near(m.r(V + 32, "d"), 0.375)
+    for b, dc in ((V, 0.375), (V + 128, 0)):
+        assert m.r(b + 122, "B")
+        for offset in (32, 64, 72):
+            near(m.r(b + offset, "d"), dc)
     m.tap(60, 560)
     m.ui("pre")
     m.ui()
@@ -189,6 +193,98 @@ def meter():
     print(
         "Meter: two channels, DC, AC RMS, total RMS, Vpp, F, limits, drag, HOLD, REL, AVG 4, ROLL, range restore OK"
     )
+
+
+def meter_reset():
+    m = rig(watch=True)
+    m.scene(11)
+    assert m.tap(635, 76) and m.tap(780, 180)
+    channels = (V, V + 128)
+
+    def capture(dc):
+        m.signals([[16000 + round(x * 4032)] * 320 for x in (dc, -dc)])
+        m.ui()
+
+    def waiting(count=0):
+        for b in channels:
+            assert m.r(b + 120, "B") == count and not m.r(b + 122, "B")
+
+    def limits(lo, hi):
+        for b, a, z in ((V, lo, hi), (V + 128, -hi, -lo)):
+            assert m.r(b + 122, "B")
+            near(m.r(b + 64, "d"), a)
+            near(m.r(b + 72, "d"), z)
+
+    for x in (1, -1, 0.25):
+        capture(x)
+    limits(-1, 1)
+    # Exercise the installed touch gate. The release starts a new epoch.
+    for event in (1, 2):
+        m.w(TOUCH, "6hBB", 763, 562, 763, 562, 763, 562, event, int(event == 1))
+        m.action("poll")
+        assert m.r(TOUCH + 12, "B") == 0
+        if event == 1:
+            limits(-1, 1)
+    waiting()
+    lines = []
+
+    def drawn(cpu, addr, size, data):
+        y = cpu.reg_read(UC_ARM_REG_R1)
+        ptr = cpu.reg_read(UC_ARM_REG_R2)
+        lines.append((y, bytes(cpu.mem_read(ptr, 32)).split(b"\0", 1)[0]))
+
+    text = BASE + 0x2CE7C
+    hook = m.mem.hook_add(UC_HOOK_CODE, drawn, begin=text, end=text)
+    m.ui()
+    waiting()
+    for y in (363, 425):
+        assert lines.count((y, b"--")) == 2
+    assert (561, "Сброшено".encode()) in lines
+    m.w(tick, "I", m.r(tick, "I") + 700)
+    m.ui()
+    assert (561, "Сброс MIN/MAX".encode()) in lines
+    m.mem.hook_del(hook)
+    waiting()
+    capture(0.75)
+    limits(0.75, 0.75)
+    capture(0.5)
+    limits(0.5, 0.75)
+
+    # Discard three pre-reset captures. Neither a repaint nor a partial
+    # average may contribute to the first point after a reset.
+    assert m.tap(411, 561)
+    for _ in range(3):
+        capture(-1)
+    assert all(m.r(b + 120, "B") == 3 for b in channels)
+    assert m.tap(763, 562)
+    for j in range(4):
+        m.ui()
+        waiting(j)
+        capture(1)
+    limits(1, 1)
+    assert m.tap(411, 561) and m.tap(580, 565) and m.tap(260, 560)
+    assert m.tap(763, 562)
+    capture(-0.25)
+    waiting()
+    assert value(m, "refOn") and m.r(0x430606F0, "I")
+    # Reset again while paused with a more recent frame already buffered.
+    assert m.tap(763, 562) and m.tap(260, 560)
+    m.ui()
+    waiting()
+    capture(-0.5)
+    limits(-0.5, -0.5)
+    m.w(SYS + 0x3C, "B", 1)
+    assert m.tap(763, 562)
+    m.ui()
+    waiting()
+    m.w(SYS + 0x3C, "B", 0)
+    m.w(SYS + 0x102, "B", 0)
+    capture(0.5)
+    assert m.r(V + 122, "B") and not m.r(V + 128 + 122, "B")
+    m.w(SYS + 0x102, "B", 1)
+    capture(0.5)
+    limits(0.5, 0.5)
+    print("Meter reset: real touch, fresh DC limits, AVG 4, HOLD, REL, STOP and CH2 re-enable OK")
 
 
 def trigger():
@@ -277,17 +373,23 @@ def indicators():
     m = rig(watch=True)
     rf = bytes(m.mem.mem_read(0x43062718, 48))
     assert rf.count(b"<2DT") == 2 and rf.count(b"71.2us") == 2, rf
-    for v, warn in [(3460, 1), (4010, 0)]:
-        m.w(0x42E68C94, "fff", v / 40, 0.0, 0.0)
-        m.w(0x43062708, "I", 0)
+    # Keep every pixel under the former overlay intact at normal and low charge.
+    row = b"\xa5\x5a" * 170
+    starts = [VRAM + (y * 1022 + 762) * 2 for y in range(49, 76)]
+    for addr in starts:
+        m.mem.mem_write(addr, row)
+    for mv in (3460, 4010):
+        m.w(0x42E68C94, "fff", mv / 40, 0.0, 0.0)
+        m.w(tick, "I", m.r(tick, "I") + 800)
         m.ui()
-        assert value(m, "lowWarning") == warn
+        assert all(m.mem.mem_read(addr, len(row)) == row for addr in starts)
+    assert not any(block[DISK + 0x43061C96 - EXT : DISK + 0x43061EB8 - EXT])
+    assert b"Battery on plot" not in panel and "Заряд на графике".encode() not in panel
     m.scene(6)
     for x, want in [(460, 1), (636, 0)]:
-        m.tap(x, 215)
-        m.tap(x, 315)
-        assert value(m, "batOff") == value(m, "rfOff") == want
-    print("Rise/fall numeric and <2DT indicators, battery alarm and display switches OK")
+        assert m.tap(x, 215) and not m.tap(x, 315)
+        assert value(m, "rfOff") == want
+    print("Rise/fall numeric and <2DT indicators, no plot battery readout or switch OK")
 
 
 def restore():
@@ -296,6 +398,14 @@ def restore():
     m.tap(450, 215)
     m.tap(630, 118)
     assert value(m, "resumeOn") == 1 and m.writes == ["/T4RUN1.CFG"]
+    # The retired plot battery flag in a valid T4 setup must not cause
+    # a write or change the remaining R/F switch.
+    cfg = bytearray(m.files["/T4RUN1.CFG"])
+    cfg[28] |= 2
+    struct.pack_into("<I", cfg, 64, zlib.crc32(cfg[:64]))
+    legacy = rig({"/T4RUN1.CFG": bytes(cfg)})
+    legacy.ui()
+    assert value(legacy, "resumeOn") and value(legacy, "rfOff") and not legacy.writes
     m.scene(5)
     m.w(SYS + 0x41, "B", 6)
     m.w(tick, "I", 7100)
@@ -549,7 +659,18 @@ def syscal():
 
 
 if __name__ == "__main__":
-    print("T4 SHA256", sha(block))
-    for check in (loader, meter, trigger, indicators, restore, bode, external, automatic, syscal):
+    print("T5 SHA256", sha(block))
+    for check in (
+        loader,
+        meter,
+        meter_reset,
+        trigger,
+        indicators,
+        restore,
+        bode,
+        external,
+        automatic,
+        syscal,
+    ):
         check()
-    print("All T4 emulator checks passed. No physical peripheral was exercised.")
+    print("All T5 emulator checks passed. No physical peripheral was exercised.")

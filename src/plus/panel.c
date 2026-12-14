@@ -7,12 +7,14 @@
 #define FREQ(k) R(double, 0x43060808 + 8 * (k))
 #define TRIG(i) R(unsigned, 0x4305dcc0 + 4 * (i))
 #include "generator.inc"
-static int rfOff, batOff;
+static int rfOff;
 #include "resume.inc"
 
 static int xwin = 647, ywin = 88, sel, grab, bx, by, refOn, writeError;
 static double ref[2];
-static unsigned lastMeter;
+static unsigned lastMeter, resetTime;
+static int showReset;
+enum { AVG_COUNT = 120, READING_STATE = 121, LIMITS_VALID = 122 };
 static unsigned root(void)
 {
     return TW(24);
@@ -24,9 +26,9 @@ static int scene(void)
 static void invalidateMeter(void)
 {
     for (int i = 0; i < 2; i++) {
-        VU(i, 120) = 0;
-        VU(i, 121) = 0;
-        VU(i, 122) = 0;
+        VU(i, AVG_COUNT) = 0;
+        VU(i, READING_STATE) = 0;
+        VU(i, LIMITS_VALID) = 0;
     }
     lastMeter = FRAME - 1;
 }
@@ -36,6 +38,7 @@ static void meterMode(int next)
         HOLD = AVG = 0;
         refOn = 0;
     }
+    showReset = 0;
     VMODE = next;
     grab = 0;
     HOLD = 0;
@@ -44,6 +47,21 @@ static void meterMode(int next)
         refOn = 0;
         AVG = 0;
     }
+    dirty();
+}
+static void resetLimits(void)
+{
+    /* The R41 core starts a fresh sum when AVG_COUNT is zero and seeds both
+       limits from the first complete result when LIMITS_VALID is clear.
+       Keep the displayed DC, REL and HOLD intact. Never reuse the old frame. */
+    lastMeter = FRAME;
+    for (int k = 0; k < 2; k++) {
+        VU(k, AVG_COUNT) = 0;
+        VU(k, LIMITS_VALID) = 0;
+        VD(k, 64) = VD(k, 72) = 0;
+    }
+    resetTime = lastTick();
+    showReset = 1;
     dirty();
 }
 static void getValues(void)
@@ -61,8 +79,8 @@ static void getValues(void)
 }
 static void vformat(int k, int i, char *buf)
 {
-    unsigned state = VU(k, 121);
-    if (state != 1 || (i == 6 && !(FREQ(k) > 0))) {
+    unsigned state = VU(k, READING_STATE);
+    if (state != 1 || (i == 6 && !(FREQ(k) > 0)) || ((i == 4 || i == 5) && !VU(k, LIMITS_VALID))) {
         append(buf, 0, state == 2 ? "OFF" : state == 4 ? "OL" : "--");
         return;
     }
@@ -139,14 +157,18 @@ static void fullMeter(void)
             mid(x + 165, y, 315, 58, CH(k), buf, 1);
         }
     }
+    if (showReset && lastTick() - resetTime >= 700u)
+        showReset = 0;
+    const char *resetLabel = showReset ? T("Cleared", "Сброшено") : T("Reset MIN/MAX", "Сброс MIN/MAX");
     for (int i = 0; i < 6; i++) {
         const char *label = i == 0   ? T("Window", "Окно")
                             : i == 1 ? "HOLD"
                             : i == 2 ? (AVG ? "AVG 4" : T("Fast", "Быстро"))
                             : i == 3 ? "REL"
-                            : i == 4 ? T("Reset MIN/MAX", "Сброс MIN/MAX")
+                            : i == 4 ? resetLabel
                                      : T("Exit", "Выход");
-        key(3 + i * 170, 544, 166, 49, label, (i == 1 && HOLD) || (i == 2 && AVG) || (i == 3 && refOn));
+        key(3 + i * 170, 544, 166, 49, label,
+            (i == 1 && HOLD) || (i == 2 && AVG) || (i == 3 && refOn) || (i == 4 && showReset));
     }
 }
 static int meterTouch(int x, int y, int event)
@@ -165,22 +187,17 @@ static int meterTouch(int x, int y, int event)
             case 2:
                 AVG = !AVG;
                 for (int k = 0; k < 2; k++)
-                    VU(k, 120) = 0;
+                    VU(k, AVG_COUNT) = 0;
                 break;
             case 3:
                 if (!refOn) {
                     for (int k = 0; k < 2; k++)
-                        ref[k] = VU(k, 121) == 1 ? VD(k, 32) : 0;
+                        ref[k] = VU(k, READING_STATE) == 1 ? VD(k, 32) : 0;
                 }
                 refOn = !refOn;
                 break;
             case 4:
-                for (int k = 0; k < 2; k++) {
-                    if (VU(k, 121) == 1) {
-                        VD(k, 64) = VD(k, 72) = VD(k, 32);
-                    } else
-                        VU(k, 122) = 0;
-                }
+                resetLimits();
                 break;
             case 5:
                 meterMode(0);
@@ -301,43 +318,18 @@ static void timing(int x, int y, unsigned c, const char *s)
     field[i] = 0;
     at(x, y, c, field);
 }
-/* Called by the two R41 measurement helpers. Draw via the FNIRSI font
-   metrics, not the fixed bitmap font used in the donor. */
+/* Render the R41 rise/fall readout using the instrument fonts. */
 __attribute__((used, noinline)) unsigned indicator(void *buf, unsigned x, unsigned y,
                                                    const char *message)
 {
     (void)buf;
-    if (x > 600) {
-        if (batOff)
-            return 1;
-        int p = (message[1] == '1' ? 100 : 0) + (message[2] - '0') * 10 + message[3] - '0';
-        if (p < 0 || p > 100)
-            return 1;
-        lowWarning = message[11] != '+' && p <= (lowWarning ? 13 : 10);
-        unsigned c = lowWarning ? ((lastTick() / 500) % 2 ? WARN : FG) : INACTIVE;
-        int xx = lowWarning ? 762 : 793, yy = 49;
-        fill(xx, yy, 932 - xx, lowWarning ? 27 : 18, 0);
-        fill(xx + 2, yy + 4, 19, 10, c);
-        fill(xx + 21, yy + 7, 2, 4, c);
-        fill(xx + 4, yy + 6, 15, 6, 0);
-        int n = (p * 15 + 99) / 100;
-        if (n)
-            fill(xx + 4, yy + 6, n, 6, c);
-        char t[12];
-        append(t, numstr(t, p, 0, 0), "%");
-        mid(xx + 24, yy, lowWarning ? 68 : 46, lowWarning ? 23 : 18, c, t, lowWarning);
-        FACE(FONT12);
-        GAP(1);
-        at(xx + (lowWarning ? 96 : 72), yy + 3, INACTIVE, message + 6);
-    } else {
-        unsigned c = y > 56 ? CH2 : CH1;
-        FACE(FONT12);
-        GAP(1);
-        at(x, y + 1, c, y > 56 ? "2 R" : "1 R");
-        timing(x + 31, y + 1, c, message + 4);
-        at(x + 104, y + 1, c, "F");
-        timing(x + 119, y + 1, c, message + 15);
-    }
+    unsigned c = y > 56 ? CH2 : CH1;
+    FACE(FONT12);
+    GAP(1);
+    at(x, y + 1, c, y > 56 ? "2 R" : "1 R");
+    timing(x + 31, y + 1, c, message + 4);
+    at(x + 104, y + 1, c, "F");
+    timing(x + 119, y + 1, c, message + 15);
     return 1;
 }
 static void saveChoice(int enable)
@@ -363,21 +355,20 @@ static void saveChoice(int enable)
 }
 static void controls(void)
 {
-    fill(390, 49, 342, 360, PANEL);
-    for (int i = 0; i < 3; i++) {
-        int y = 49 + i * 100, n = i == 0 ? resumeOn : i == 1 ? !rfOff : !batOff;
-        const char *title = i == 0   ? T("Restore last setup", "Последние настройки")
-                            : i == 1 ? T("Rise and fall times", "Время фронта и спада")
-                                     : T("Battery on plot", "Заряд на графике");
+    fill(390, 49, 342, 260, PANEL);
+    for (int i = 0; i < 2; i++) {
+        int y = 49 + i * 100, n = i == 0 ? resumeOn : !rfOff;
+        const char *title = i == 0 ? T("Restore last setup", "Последние настройки")
+                                   : T("Rise and fall times", "Время фронта и спада");
         lineText(410, y + 21, FG, title);
         key(410, y + 55, 149, 32, T("Off", "Выкл."), !n);
         key(563, y + 55, 149, 32, T("On", "Вкл."), n);
     }
-    fill(410, 355, 302, 1, KEY);
+    fill(410, 255, 302, 1, KEY);
     if (writeError || retryLater)
-        lineText(410, 374, WARN, T("Save failed", "Ошибка сохранения"));
+        lineText(410, 274, WARN, T("Save failed", "Ошибка сохранения"));
     else
-        lineText(410, 374, INACTIVE,
+        lineText(410, 274, INACTIVE,
                  resumeOn ? T("GEN output off at startup", "При старте выход GEN выключен")
                           : T("Use power-on configuration", "Загрузка по конфигурации"));
 }
@@ -402,21 +393,13 @@ static unsigned panelTouch(void)
             triTouch(x, y);
         return 1;
     }
-    if (root() == 6 && hit(x, y, 390, 49, 342, 360)) {
-        if (ev == 2)
-            for (int i = 0; i < 3; i++) {
-                if (hit(x, y, 410, 104 + 100 * i, 302, 32)) {
-                    int on = x >= 563;
-                    if (!i)
-                        saveChoice(on);
-                    else if (i == 1)
-                        rfOff = !on;
-                    else {
-                        batOff = !on;
-                        lowWarning = 0;
-                    }
-                }
-            }
+    if (root() == 6 && hit(x, y, 390, 49, 342, 260)) {
+        if (ev == 2) {
+            if (hit(x, y, 410, 104, 302, 32))
+                saveChoice(x >= 563);
+            else if (hit(x, y, 410, 204, 302, 32))
+                rfOff = x < 563;
+        }
         return 1;
     }
     return 0;
@@ -451,8 +434,6 @@ static void renderFrame(void)
     if (id == 5 && !page && VMODE != 2) {
         if (!rfOff)
             PROC(0x43062163)();
-        if (!batOff)
-            PROC(0x43061cdd)();
         if (TRIG(0)) {
             const char *s = TRIG(0) == 1   ? "GAP"
                             : TRIG(0) == 2 ? "TIME"

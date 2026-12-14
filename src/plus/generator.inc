@@ -801,7 +801,7 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
     box(310, 4, 644, 403, 0x1083);
     fill(325, 98, 604, 1, KEY);
     lineText(323, 64, FG, T("GEN CALIBRATION", "Калибровка генератора"));
-    lineText(638, 64, PICK, "T4");
+    lineText(638, 64, PICK, "T5");
     button(731, 10, 104, T("Screenshot", "Снимок"));
     button(844, 10, 92, T("Exit", "Назад"));
     if (page == HOME) {

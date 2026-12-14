@@ -13,6 +13,6 @@ if not ORIG.is_file():
     if math_image.is_file():
         ORIG = math_image
 DONOR = INPUTS / "R41.iso"
-OUT = BUILD / "DPOS350P_Plus_T4.iso"
-CANDIDATE = ROOT / "testing/plus-t4" / OUT.name
+OUT = BUILD / "DPOS350P_Plus_T5.iso"
+CANDIDATE = ROOT / "testing/plus-t5" / OUT.name
 UI_INDEX = SOURCE / "original-ui.txt"

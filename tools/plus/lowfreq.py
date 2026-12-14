@@ -15,7 +15,7 @@ from unicorn.arm_const import (
 )
 
 from plus.armtest import BASE, DATA, GEN, SYS, TOUCH, B, Machine
-from plus.pack import SHA, T4_SHA, elfparts, sha
+from plus.pack import SHA, PLUS_SHA, elfparts, sha
 from plus.paths import BUILD, INPUTS, ORIG, OUT
 
 if not __debug__:
@@ -139,7 +139,7 @@ class LF(Machine):
 def check_lf():
     orig = ORIG.read_bytes()
     mod = OUT.read_bytes()
-    assert sha(orig) == SHA and sha(mod) == T4_SHA
+    assert sha(orig) == SHA and sha(mod) == PLUS_SHA
     _, syms = elfparts((BUILD / "bode.elf").read_bytes())
     expected = 20 * math.log10(0.5)
     print(
@@ -171,7 +171,7 @@ def check_lf():
         assert fresh.rows[-6:] == [-6.02, -45, -6.02, -45, 0, 0] and 999 not in fresh.rows
         assert fresh.r(SYS + 0x2A9, "B") == 33
         print(
-            "T4 mode %d, 10..100 Hz: 63 full-record calls, 21 valid points, cursor -6.02 dB / -45 deg."
+            "T5 mode %d, 10..100 Hz: 63 full-record calls, 21 valid points, cursor -6.02 dB / -45 deg."
             % mode
         )
     p = LF(mod)
@@ -197,7 +197,7 @@ def check_lf():
         assert actual == required and actual[0] == lo and actual[-1] == hi
         assert all(abs(z.r(B + 0x3EE8 + 8 * j, "d") - expected) < 1e-8 for j in range(21))
         assert all(z.r(B + 0x7D68 + 2 * j, "h") == -45 for j in range(21))
-        print("T4 %d..%d Hz, 63 generator requests with nearest integer rounding: OK" % (lo, hi))
+        print("T5 %d..%d Hz, 63 generator requests with nearest integer rounding: OK" % (lo, hi))
     p.w(SYS + 0x588, "B", 33)
     p.run(0x3BE78)
     assert p.r(SYS + 0x28, "B") == 1

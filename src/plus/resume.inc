@@ -10,7 +10,7 @@ typedef struct {
     unsigned check;
 } Resume;
 static Resume lastSetup;
-static int resumeReady, haveSetup, lowWarning, resumeOn;
+static int resumeReady, haveSetup, resumeOn;
 static unsigned failedAt, lastWrite;
 static int wroteThisBoot;
 static int retryLater;
@@ -45,7 +45,7 @@ static void captureSetup(Resume *v)
     v->mode = S(uint8_t, 0x27a);
     v->slope = S(uint8_t, 0x27b);
     v->source = S(uint8_t, 0x27c);
-    v->display = rfOff | batOff << 1;
+    v->display = rfOff;
     v->wave = G(uint8_t, -2);
     v->hz = G(int, 0);
     v->amp = G(int, 4);
@@ -69,7 +69,6 @@ static void applySetup(const Resume *v)
     S(uint64_t, 0x570) = v->pan;
     S(uint16_t, 0x27e) = v->level;
     rfOff = v->display & 1;
-    batOff = v->display >> 1 & 1;
     G(uint8_t, 100) = 0; /* Do not energize a load on power up. */
     G(uint8_t, -2) = v->wave;
     G(int, 0) = v->hz;
@@ -106,6 +105,10 @@ static void resumePoll(int shutdown)
             b = setupDisk(1, &other, 0) && validSetup(&other);
         if (a || b) {
             lastSetup = b && (!a || (int)(other.seq - v.seq) > 0) ? other : v;
+            /* T4 used bit 1 for a retired display option. Ignore it after
+               checking the original CRC, without rewriting either slot. */
+            lastSetup.display &= 1;
+            lastSetup.check = setupCRC(&lastSetup);
             resumeOn = lastSetup.enabled;
             if (resumeOn)
                 applySetup(&lastSetup);
@@ -117,7 +120,7 @@ static void resumePoll(int shutdown)
     if (!resumeOn)
         return;
     /* Sample only after the operator releases the control. Do not write during a drag. */
-    if ((TW(12) == 1 || TW(13)) && !lowWarning && !shutdown)
+    if ((TW(12) == 1 || TW(13)) && !shutdown)
         return;
     if (!shutdown && retryLater && now - failedAt < 5000)
         return;

@@ -18,7 +18,7 @@ from unicorn.arm_const import (
 )
 
 from plus.armtest import BASE, GEN, SYS, TOUCH, B, Machine, wave
-from plus.pack import SHA, T3_SHA, T4_SHA, build, elfparts, sha
+from plus.pack import SHA, T3_SHA, PLUS_SHA, build, elfparts, sha
 from plus.paths import BUILD, INPUTS, ORIG, OUT
 
 if not __debug__:
@@ -27,7 +27,7 @@ orig = ORIG.read_bytes()
 mod = OUT.read_bytes()
 elf = (BUILD / "bode.elf").read_bytes()
 sections, syms = elfparts(elf)
-assert sha(orig) == SHA and sha(mod) == T4_SHA
+assert sha(orig) == SHA and sha(mod) == PLUS_SHA
 assert build(orig, elf, False) == mod
 hooks = {
     0x8CB80,
@@ -67,7 +67,7 @@ if previous.exists():
     assert all(added(i) for i in changes)
     assert {(i - 0x51020) & ~3 for i in changes} >= hooks
     print(
-        "Independent comparison against T3 image: %d bytes in permitted T4 regions" % len(changes)
+        "Independent comparison against T3 image: %d bytes in permitted T5 regions" % len(changes)
     )
 # Independent checks on each modified byte and all 9 checksum words.
 parts = list(struct.unpack(">9I", orig[-36:]))

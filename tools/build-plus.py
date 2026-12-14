@@ -1,4 +1,4 @@
-"""Build the experimental DPOS350P Plus T4 candidate from Tedval v0.2.7 and R41."""
+"""Build the experimental DPOS350P Plus T5 candidate from Tedval v0.2.7 and R41."""
 
 import argparse
 import os
@@ -8,13 +8,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-from plus.pack import R41_SHA, SHA, T4_SHA, build, sha
+from plus.pack import R41_SHA, SHA, PLUS_SHA, build, sha
 from plus.paths import BUILD, CANDIDATE, DONOR, INPUTS, ORIG, OUT, ROOT, SOURCE
 
 
 def read_input(path, digest):
     if not path.is_file():
-        raise SystemExit(f"Missing {path}. See docs/plus-t4.md for required inputs.")
+        raise SystemExit(f"Missing {path}. See docs/plus-t5.md for required inputs.")
     data = path.read_bytes()
     if sha(data) != digest:
         raise SystemExit(f"Incorrect SHA-256 for {path}. Expected {digest}.")
@@ -25,7 +25,7 @@ def compile_modules():
     gcc = shutil.which("arm-none-eabi-gcc")
     ld = shutil.which("arm-none-eabi-ld")
     if not gcc or not ld:
-        raise SystemExit("Add the Arm GNU tools to PATH. See docs/plus-t4.md.")
+        raise SystemExit("Add the Arm GNU tools to PATH. See docs/plus-t5.md.")
 
     def run(*args):
         subprocess.run(args, cwd=BUILD, check=True)
@@ -63,7 +63,7 @@ def run_checks():
         filter(None, (str(INPUTS / "pylib"), env.get("PYTHONPATH")))
     )
     env["PYTHONIOENCODING"] = "utf-8"
-    for name in ("verify", "lowfreq", "pages_test", "t4test", "screen", "lab"):
+    for name in ("verify", "lowfreq", "pages_test", "plus_test", "screen", "lab"):
         result = subprocess.run(
             [sys.executable, "-B", "-m", "plus." + name],
             cwd=ROOT / "tools",
@@ -87,15 +87,15 @@ def main():
     BUILD.mkdir(parents=True, exist_ok=True)
     compile_modules()
     image = build(base, (BUILD / "bode.elf").read_bytes(), verbose=False, donor=donor)
-    if sha(image) != T4_SHA:
+    if sha(image) != PLUS_SHA:
         raise SystemExit(
-            f"Unexpected T4 digest {sha(image)}. Check the compiler version in docs/plus-t4.md."
+            f"Unexpected T5 digest {sha(image)}. Check the compiler version in docs/plus-t5.md."
         )
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         staged = Path(tmp) / OUT.name
         staged.write_bytes(image)
         staged.replace(OUT)
-    print(f"{OUT}\nSHA-256 {T4_SHA}", flush=True)
+    print(f"{OUT}\nSHA-256 {PLUS_SHA}", flush=True)
     if args.check:
         run_checks()
 
