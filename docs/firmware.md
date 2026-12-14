@@ -8,6 +8,8 @@ Use **System → USB connect → File Sharing** for updates, rollback and record
 
 ## Build
 
+For the experimental fork, use the [Plus T4 build and checks](plus-t4.md#reproduce-the-candidate). The instructions below reproduce the upstream firmware.
+
 Run the commands in PowerShell from the project root. For a fresh clone, put the two source archives in `local/downloads/` and run `.\tools\setup-inputs.ps1` followed by `.\tools\setup-build.ps1`. For browser tests, also run `.\tools\setup-simulator.ps1`. [Archives and build tools](resources.md)
 
 Once the workspace is ready, build the stock image, the Math firmware and the simulator in order.
