@@ -11,7 +11,6 @@ const runtime = path.join(root, "local/tools/simulator");
 const { chromium } = require(path.join(runtime, "playwright-core"));
 const args = process.argv.slice(2);
 const player = path.resolve(args.find(arg => !arg.startsWith("--")) || path.join(root, "local/simulator/FDPOS_Tedval.html"));
-const legacy = args.includes("--expect-v019-lag");
 const captureGuide = args.includes("--capture-guide");
 
 function displacement(before, after, offset, channel) {
@@ -100,11 +99,10 @@ async function run() {
         assert.equal(during.captured,before.captured,"capture H must stay frozen under the finger");
         assert.equal(during.delay-before.delay,dx*before.div,"native H gesture displacement");
         for(let k=0;k<3;k++) {
-          const expected = legacy && k===2 && mode==="RUN" ? 0 : dx;
-          const error=displacement(before,during,expected,k);
-          const other=displacement(before,during,expected ? 0 : dx,k);
+          const error=displacement(before,during,dx,k);
+          const other=displacement(before,during,0,k);
           assert.ok(error<=3 && other>error+3,mode+" channel "+(k+1)+" dx="+dx+
-            " expected="+expected+" LCD errors "+error+"/"+other);
+            " LCD errors "+error+"/"+other);
         }
       }
       await up();
@@ -120,74 +118,71 @@ async function run() {
       }
       for(let k=0;k<3;k++) assert.ok(displacement(before,released,52,k)<=3,
         "once released, all three traces use the new window in "+mode);
-      console.log("PASS",mode,"H drag +36 / -24 / +52, frozen Q6, release",
-        legacy && before.run ? "(v0.1.9 M lag reproduced)" : "(all traces aligned)");
+      console.log("PASS",mode,"H drag +36 / -24 / +52, frozen Q6, release (all traces aligned)");
     }
-    if (!legacy) {
-      // Hide both inputs through Function → Math → Display, leaving them acquired.
-      await tap(157,24); await tap(505,260); await tap(720,345); await tap(861,345); await tap(875,92);
-      async function pan(pane, onMath, dx) {
-        const before = await state(pane);
-        assert.equal(before.hidden,3);
-        assert.deepEqual(before.inputs,[1,1]);
-        assert.equal(before.zoom,pane==="main" ? 0 : 1);
-        const x = pane==="overview" ? before.lensCenter : 360;
-        const trace = before.rows[2];
-        const atX = trace[x];
-        assert.notEqual(atX,null,"Missing Math signal at the test column in "+pane);
-        const top = pane==="detail" ? before.split+30 : 80;
-        const bottom = pane==="overview" ? before.split-20 : 490;
-        let y = atX;
-        if (!onMath) {
-          // Keep the entire hit radius clear of M so the empty grid is tested separately.
-          const near = trace.slice(x-10,x+11).filter(v=>v!==null);
-          for (y=top;y<bottom && near.some(v=>Math.abs(v-y)<25);++y) {}
-          assert.ok(y<bottom,"No empty grid near the test column in "+pane);
-        }
-        const label = (before.run ? "RUN " : "STOP ") + pane + (onMath ? " on M" : " on empty grid");
-        const verify = frame => {
-          assert.equal(frame.delay,before.delay+(pane==="main" ? dx*before.div : 0),label+" main delay");
-          if (pane!=="main") {
-            const delta = pane==="overview" ? -dx*before.div : dx*before.zoomDiv;
-            assert.equal(frame.zoomDelay,before.zoomDelay+delta,label+" detail delay");
-          }
-          if (pane==="overview") {
-            assert.ok(Math.abs(frame.lensCenter-before.lensCenter-dx)<=1,label+" selection center");
-          } else {
-            const error = displacement(before,frame,dx,2);
-            const stationary = displacement(before,frame,0,2);
-            assert.ok(error<=3 && stationary>error+3,label+" LCD errors, moved/stationary: "+error+"/"+stationary);
-          }
-        };
-        // The guide uses the same stopped capture on both sides of the comparison.
-        const savePair = captureGuide && !before.run && pane === "main" && !onMath;
-        async function saveLCD(name) {
-          const data = await page.locator("#lcd").evaluate(canvas => canvas.toDataURL("image/png").split(",")[1]);
-          await fs.writeFile(path.join(root, "docs/evidence", name + ".png"), Buffer.from(data, "base64"));
-        }
-        if (savePair) await saveLCD("guide-m-only-before");
-        await down(x,y); await move(x+dx,y);
-        const held = await state(pane);
-        verify(held);
-        if (savePair) {
-          assert.deepEqual(held.samples, before.samples, "the LCD pair must share an acquisition");
-          await saveLCD("guide-m-only-held");
-        }
-        await up();
-        verify(await state(pane));
-        console.log("PASS",label,"drag",dx,"pixels, held and released");
+    // Hide both inputs through Function → Math → Display, leaving them acquired.
+    await tap(157,24); await tap(505,260); await tap(720,345); await tap(861,345); await tap(875,92);
+    async function pan(pane, onMath, dx) {
+      const before = await state(pane);
+      assert.equal(before.hidden,3);
+      assert.deepEqual(before.inputs,[1,1]);
+      assert.equal(before.zoom,pane==="main" ? 0 : 1);
+      const x = pane==="overview" ? before.lensCenter : 360;
+      const trace = before.rows[2];
+      const atX = trace[x];
+      assert.notEqual(atX,null,"Missing Math signal at the test column in "+pane);
+      const top = pane==="detail" ? before.split+30 : 80;
+      const bottom = pane==="overview" ? before.split-20 : 490;
+      let y = atX;
+      if (!onMath) {
+        // Keep the entire hit radius clear of M so the empty grid is tested separately.
+        const near = trace.slice(x-10,x+11).filter(v=>v!==null);
+        for (y=top;y<bottom && near.some(v=>Math.abs(v-y)<25);++y) {}
+        assert.ok(y<bottom,"No empty grid near the test column in "+pane);
       }
-      for (const mode of ["STOP","RUN"]) {
-        if (mode==="RUN") await tap(987,34);
-        assert.equal((await state()).run,mode==="RUN");
-        await pan("main",false,30);
-        await pan("main",true,-24);
-        await tap(900,24);
-        await pan("detail",false,-80);
-        await pan("detail",true,82);
-        await pan("overview",false,30);
-        await tap(900,24);
+      const label = (before.run ? "RUN " : "STOP ") + pane + (onMath ? " on M" : " on empty grid");
+      const verify = frame => {
+        assert.equal(frame.delay,before.delay+(pane==="main" ? dx*before.div : 0),label+" main delay");
+        if (pane!=="main") {
+          const delta = pane==="overview" ? -dx*before.div : dx*before.zoomDiv;
+          assert.equal(frame.zoomDelay,before.zoomDelay+delta,label+" detail delay");
+        }
+        if (pane==="overview") {
+          assert.ok(Math.abs(frame.lensCenter-before.lensCenter-dx)<=1,label+" selection center");
+        } else {
+          const error = displacement(before,frame,dx,2);
+          const stationary = displacement(before,frame,0,2);
+          assert.ok(error<=3 && stationary>error+3,label+" LCD errors, moved/stationary: "+error+"/"+stationary);
+        }
+      };
+      // The guide uses the same stopped capture on both sides of the comparison.
+      const savePair = captureGuide && !before.run && pane === "main" && !onMath;
+      async function saveLCD(name) {
+        const data = await page.locator("#lcd").evaluate(canvas => canvas.toDataURL("image/png").split(",")[1]);
+        await fs.writeFile(path.join(root, "docs/evidence/guide", name + ".png"), Buffer.from(data, "base64"));
       }
+      if (savePair) await saveLCD("guide-m-only-before");
+      await down(x,y); await move(x+dx,y);
+      const held = await state(pane);
+      verify(held);
+      if (savePair) {
+        assert.deepEqual(held.samples, before.samples, "the LCD pair must share an acquisition");
+        await saveLCD("guide-m-only-held");
+      }
+      await up();
+      verify(await state(pane));
+      console.log("PASS",label,"drag",dx,"pixels, held and released");
+    }
+    for (const mode of ["STOP","RUN"]) {
+      if (mode==="RUN") await tap(987,34);
+      assert.equal((await state()).run,mode==="RUN");
+      await pan("main",false,30);
+      await pan("main",true,-24);
+      await tap(900,24);
+      await pan("detail",false,-80);
+      await pan("detail",true,82);
+      await pan("overview",false,30);
+      await tap(900,24);
     }
     console.log("ISO CRC32",await page.evaluate(()=>lastFrame.isoCRC));
   } finally { await browser.close(); }

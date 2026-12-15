@@ -1,7 +1,5 @@
-// Both guides share their screenshots, callouts, page numbers and edition selection.
-const editions = ["v0.1.9", "v0.1.10", "v0.1.11", "v0.1.17", "v0.1.18", "v0.2.7"];
-const version = new URLSearchParams(location.search).get("version") || document.documentElement.dataset.edition || "v0.1.10";
-if (!editions.includes(version)) throw new Error("Unsupported guide edition: " + version);
+// Both languages share screenshots, callouts and page numbers.
+const version = document.documentElement.dataset.edition;
 function insertPages(marker, html) {
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT);
   let anchor;
@@ -13,30 +11,17 @@ function insertPages(marker, html) {
   content.innerHTML = html;
   anchor.replaceWith(content.content);
 }
-if (version === "v0.2.7") insertPages("V027_USB", window.usbPages);
-if (version === "v0.1.17" || version === "v0.1.18" || (version === "v0.2.7" && document.getElementById("math"))) {
-  insertPages(version === "v0.1.17" ? "V017_FEATURES" : "V018_FEATURES", window.guideFeatures);
-  if (version === "v0.2.7") document.getElementById("eyes").after(document.getElementById("fft"));
-  // Keep the light control beside the cursor and temperature examples in
-  // the full guide. It is the final walkthrough in the shorter edition.
-  const light = document.getElementById("light");
-  const readings = document.getElementById("readings");
-  if (readings && light) readings.after(light);
-}
+insertPages("USB_PAGES", window.usbPages);
+insertPages("MATH_FEATURES", window.guideFeatures);
+document.getElementById("eyes").after(document.getElementById("fft"));
+document.getElementById("readings").after(document.getElementById("light"));
+
 const modName = "FDPOS_Tedval_" + version;
 const fields = {version, modName, flashName:modName.replaceAll(".", "_") + ".iso"};
-for (const el of document.querySelectorAll("[data-since]")) {
-  if (editions.indexOf(version) < editions.indexOf(el.dataset.since)) el.remove();
-}
 const nodes = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
 while (nodes.nextNode()) {
   const node = nodes.currentNode;
   if (node.data.includes("{{")) node.data = node.data.replace(/\{\{(\w+)\}\}/g, (_, key) => fields[key]);
-}
-if (version !== "v0.1.9") {
-  for (const figure of document.querySelectorAll("[data-version-capture]")) {
-    figure.dataset.image = "system-versions-" + version;
-  }
 }
 
 const svgNS = "http://www.w3.org/2000/svg";
@@ -74,7 +59,6 @@ for (const figure of document.querySelectorAll("figure[data-image]")) {
 }
 const contentsLabel = document.documentElement.dataset.contents;
 const sheets = [...document.querySelectorAll(".sheet")];
-const contents = document.getElementById("contents") || document.getElementById("start");
 for (const link of document.querySelectorAll('a[href^="#"]')) {
   const target = document.getElementById(link.hash.slice(1));
   if (!target) throw new Error("Missing guide destination: " + link.hash);
@@ -87,7 +71,7 @@ sheets.forEach((sheet, i) => {
   const footer = document.createElement("footer");
   footer.className = "foot";
   const link = document.createElement("a");
-  link.href = "#" + contents.id;
+  link.href = "#start";
   link.textContent = "FDPOS_Tedval " + version + " · " + contentsLabel;
   const folio = document.createElement("span");
   folio.className = "folio";

@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, "..");
 const runtime = path.join(root, "local/tools/simulator");
 const {chromium} = require(path.join(runtime, "playwright-core"));
 const input = path.resolve(process.argv[2] || path.join(root, "build/checks/zoom-gesture"));
-const output = path.resolve(process.argv[3] || path.join(root, "docs/evidence/zoom-axis-gesture.png"));
+const output = path.resolve(process.argv[3] || path.join(root, "build/checks/zoom-axis-gesture.png"));
 
 function chunk(type, data) {
   const part = Buffer.alloc(data.length + 12);
