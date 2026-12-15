@@ -1,4 +1,4 @@
-import { FRAME_BYTES, HEIGHT, WIDTH, decodeRle565 } from "./lcd.mjs";
+import { FRAME_BYTES, HEIGHT, WIDTH, decodeRle565 } from "./lcd.mjs?v=2b2d6135749c";
 
 const DEVICE = { vendorId: 0x1209, productId: 0x0001 };
 const INFO = 0x40, BEGIN = 0x41, STATUS = 0x42, READ = 0x43, END = 0x44, START_BULK = 0x45;
@@ -23,7 +23,9 @@ async function receive(link, description, length, transfer, timeoutMs = 5000) {
       })
     ]);
     if (result.status !== "ok" || result.data?.byteLength !== length) {
-      throw new Error(`Incomplete USB reply (${description}, ${result.status}, ${result.data?.byteLength ?? 0}/${length} bytes). Reconnect and try again.`);
+      const error = new Error(`Incomplete USB reply (${description}, ${result.status}, ${result.data?.byteLength ?? 0}/${length} bytes). Reconnect and try again.`);
+      error.usbStatus = result.status;
+      throw error;
     }
     return result.data;
   } finally {
@@ -31,7 +33,7 @@ async function receive(link, description, length, transfer, timeoutMs = 5000) {
   }
 }
 
-function control(link, request, value, length) {
+export function control(link, request, value, length) {
   const setup = { requestType: "vendor", recipient: "interface", index: 0, request, value };
   return receive(link, `request 0x${request.toString(16)}`, length, () => link.device.controlTransferIn(setup, length));
 }
@@ -98,7 +100,7 @@ export async function readFrame(link, transport) {
   return (await readFrameData(link, transport)).pixels;
 }
 
-function waitForPoll(delay, signal) {
+export function waitForPoll(delay, signal) {
   if (!signal) return new Promise(resolve => setTimeout(resolve, delay));
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -139,7 +141,7 @@ async function readFrameTiming(link, token) {
 }
 
 export async function readFrameData(link, transport = link.bulkEndpoint ? "bulk" : "ep0", {
-  fast = false, timing, preparationOnly = false, nextUpdate = false, onWaiting, signal
+  fast = false, timing, preparationOnly = false, nextUpdate = false, onWaiting, signal, decodeBuffer
 } = {}) {
   const adaptive = transport === "lossless";
   if (transport !== "ep0" && !(link.bulkEndpoint && (transport === "bulk" || (adaptive && link.lossless)))) {
@@ -178,6 +180,7 @@ export async function readFrameData(link, transport = link.bulkEndpoint ? "bulk"
       let wireBytes = FRAME_BYTES, compressed = false;
       if (adaptive) {
         const meta = await control(link, META, token, 8);
+        signal?.throwIfAborted();
         const codec = meta.getUint8(1);
         wireBytes = meta.getUint32(4, true);
         if (meta.getUint8(0) !== token || meta.getUint16(2, true) !== 0 || codec > 1 ||
@@ -187,13 +190,15 @@ export async function readFrameData(link, transport = link.bulkEndpoint ? "bulk"
         compressed = codec === 1;
       }
       const bulk = snapshotState(await control(link, START_BULK, token, 4), token);
+      signal?.throwIfAborted();
       if (!bulk.ready) throw new Error("The scope could not start the Bulk IN transfer.");
       const usbStarted = performance.now();
       const data = await receive(link, "Bulk IN", wireBytes,
         () => link.device.transferIn(link.bulkEndpoint, wireBytes), 10000);
+      signal?.throwIfAborted();
       const usbCompleted = performance.now();
       const payload = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-      const pixels = compressed ? decodeRle565(payload) : payload;
+      const pixels = compressed ? decodeRle565(payload, decodeBuffer) : payload;
       if (timing) {
         timing.bulk = usbCompleted - usbStarted;
         timing.decode = performance.now() - usbCompleted;
@@ -205,6 +210,7 @@ export async function readFrameData(link, transport = link.bulkEndpoint ? "bulk"
       const length = Math.min(CHUNK, pixels.length - offset);
       const value = (token << 9) | (offset / CHUNK);
       const reply = await control(link, READ, value, length);
+      signal?.throwIfAborted();
       pixels.set(new Uint8Array(reply.buffer, reply.byteOffset, reply.byteLength), offset);
     }
     return { pixels, wireBytes: pixels.length, compressed: false };

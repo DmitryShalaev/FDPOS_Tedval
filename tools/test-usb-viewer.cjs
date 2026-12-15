@@ -235,6 +235,91 @@ async function checkFitToggle(page) {
   await page.setViewportSize(previousViewport);
 }
 
+async function checkSmallWindows(browser) {
+  const page = await browser.newPage({viewport: { width: 375, height: 720 }});
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(5000);
+  try {
+    await page.addInitScript(installTestDevice);
+    await loadViewer(page);
+    const fit = page.locator("#fullscreen"), stream = page.locator("#stream");
+    const screen = page.locator("#screen"), lock = page.locator("#view-only");
+    const state = page.locator("#display-state");
+    const inside = async selector => {
+      const box = await page.locator(selector).boundingBox();
+      const { width, height } = page.viewportSize();
+      assert.ok(box && box.width && box.height && box.x >= -1 && box.x + box.width <= width + 1 &&
+        box.y >= -1 && box.y + box.height <= height + 1, selector + " " + JSON.stringify(box));
+    };
+    for (const width of [320,375,611,768]) {
+      await page.setViewportSize({width,height:720});
+      await inside("#placeholder strong");
+      await inside("#placeholder p");
+      await inside("#connect");
+      await inside("#fullscreen");
+      await page.locator("#debug").check();
+      await inside("#prepare");
+      await inside("#transport");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.locator("#debug").uncheck();
+    }
+    await page.setViewportSize({width:320,height:520});
+    await fit.click();
+    await inside("#connect");
+    await page.evaluate(() => { Object.assign(testUSB, { version: 4, mode: "gated", contacts: [] }); });
+    await page.locator("#connect").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.activeElement.id === "stream");
+    await inside("#stream");
+    await inside("#capture");
+    await inside("#disconnect");
+    await inside("#view-only");
+    await lock.check();
+    await stream.click();
+    const waitForRead = () => page.waitForFunction(() => !!testUSB.deliverFrame);
+    const waitForTouch = phase => page.waitForFunction(p => testUSB.contacts.at(-1)?.[0] === p,phase);
+    await waitForRead();
+    await lock.uncheck();
+    assert.equal(await screen.getAttribute("data-touch"), null, "No input on stale frames");
+    await lock.check();
+    await page.evaluate(() => testUSB.deliverFrame());
+    await waitForRead();
+    assert.match(await state.textContent(), /view only/i);
+    for (const selector of ["#screen", "#stream", "#view-only", "#disconnect", "#fullscreen", "#fps", "#display-state"]) {
+      await inside(selector);
+    }
+    await screen.click();
+    assert.deepEqual(await page.evaluate(() => testUSB.contacts), []);
+    await lock.uncheck();
+    assert.equal(await screen.getAttribute("data-touch"), "active");
+    const box = await screen.boundingBox();
+    await page.mouse.move(box.x + 30, box.y + 60);
+    await page.mouse.down();
+    await waitForTouch(0);
+    await page.keyboard.press("Space"); // focus retained by the lock
+    await waitForTouch(3);
+    await page.mouse.up();
+    assert.ok(await lock.isChecked());
+    assert.equal(await screen.getAttribute("data-touch"), null);
+    await page.evaluate(() => testUSB.deliverFrame());
+    await waitForRead();
+    assert.equal(await screen.getAttribute("data-touch"), null, "New frames must respect the lock");
+    await stream.click();
+    await page.evaluate(() => testUSB.deliverFrame());
+    await page.waitForFunction(() => !document.querySelector("#capture").disabled);
+    assert.equal(await state.innerText(), "Still frame");
+    await page.keyboard.press("Escape");
+    assert.ok(await fit.evaluate(el => el === document.activeElement));
+    assert.equal(await fit.getAttribute("aria-pressed"), "false");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    await page.locator("#disconnect").click();
+    await page.waitForFunction(() => document.activeElement.id === "connect");
+    assert.match(await state.textContent(), /Offline.*last frame/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+}
+
 // Compare the composited browser pixels with the unchanged LCD backing store.
 // One-pixel stripes expose columns lost to a fractional resize or translation.
 async function checkNativePixels(browser, dpr) {
@@ -467,6 +552,7 @@ async function checkIdleTrigger(browser) {
     const start = await page.evaluate(() => performance.now());
     // The old viewer disconnected after five seconds even though every STATUS succeeded.
     await pollAfter(start + 6100);
+    assert.match(await page.locator("#display-state").innerText(), /Waiting.*control/);
     assert.equal(await stream.isEnabled(), true);
     assert.equal(await capture.isDisabled(), true);
     assert.deepEqual(await beginsAndEnds(), [0x46, 0x44, 0x46],
@@ -880,6 +966,7 @@ async function main() {
     args: ["--disable-background-networking", "--no-first-run"]
   });
   try {
+    await checkSmallWindows(browser);
     await checkPackagedViewer(browser);
     await checkCachedViewerUpgrade(browser);
     for (const dpr of [1, 1.25, 1.5, 1.75, 2]) await checkNativePixels(browser, dpr);

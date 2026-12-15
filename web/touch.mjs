@@ -102,13 +102,21 @@ export class ScopeTouch {
     const previous = this.queue.at(-1);
     if (phase === 1 && previous?.phase === 1 && previous.gesture === gesture) previous.point = point;
     else this.queue.push({ gesture, phase, point });
-    if (!this.pending) {
-      this.pending = this.drain().catch(error => {
-        this.deviceGesture = null;
-        this.queue.length = 0;
-        this.onError(error);
-      }).finally(() => { this.pending = null; });
-    }
+    if (!this.pending) this.startDrain();
+  }
+
+  startDrain() {
+    this.pending = this.drain().catch(error => {
+      this.deviceGesture = null;
+      this.queue.length = 0;
+      this.onError(error);
+    }).finally(() => {
+      this.pending = null;
+      // An UP or CANCEL can arrive after the queue emptied and before this
+      // promise settled. Include it in the promise awaited by close().
+      if (this.queue.length) return this.startDrain();
+    });
+    return this.pending;
   }
 
   async drain() {

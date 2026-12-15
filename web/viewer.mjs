@@ -1,7 +1,7 @@
-import { chooseScope, openScope, readFrameData, measureIdleCadence, sendTouch } from "./usb-display.mjs?v=9db25eeb2822";
-import { ScopeTouch } from "./touch.mjs";
-import { toImageData } from "./lcd.mjs";
-import { FunctionFeedback } from "./function-feedback.mjs";
+import { chooseScope, openScope, readFrameData, measureIdleCadence, sendTouch } from "./usb-display.mjs?v=5f04d3ecc141";
+import { ScopeTouch } from "./touch.mjs?v=0ca0593c8bdd";
+import { toImageData } from "./lcd.mjs?v=2b2d6135749c";
+import { FunctionFeedback } from "./function-feedback.mjs?v=6bb9ac61a213";
 
 const connect = document.querySelector("#connect");
 const transport = document.querySelector("#transport");
@@ -15,6 +15,9 @@ const status = document.querySelector("#status");
 const metrics = document.querySelector("#metrics");
 const placeholder = document.querySelector("#placeholder");
 const screen = document.querySelector("#screen");
+const displayState = document.querySelector("#display-state");
+const viewOnly = document.querySelector("#view-only");
+const viewSwitch = document.querySelector("#view-switch");
 const debug = document.querySelector("#debug");
 const fit = document.querySelector("#fullscreen");
 const ctx = screen.getContext("2d", { alpha: false });
@@ -66,6 +69,9 @@ setInterval(() => { if (!document.hidden) followDisplayScale(); }, 1000);
 new ResizeObserver(updateFitSampling).observe(screen.parentElement);
 
 function setWindowFit(enabled) {
+  // The next pointer sample would otherwise use a different LCD transform
+  // from the press. Release a held control before changing the layout.
+  if (current?.touch?.pointer) current.touch.cancel();
   document.body.classList.toggle("window-fit", enabled);
   fit.setAttribute("aria-pressed", String(enabled));
   fit.textContent = enabled ? "Exit window fit" : "Fit to window";
@@ -79,6 +85,20 @@ document.addEventListener("keydown", event => {
   }
 });
 
+function showDisplayState() {
+  let state;
+  if (selecting) state = "Connecting…";
+  else if (!current?.ready) state = placeholder.hidden ? "Offline · last frame" : "Offline";
+  else if (current.stream) {
+    if (!current.stream.frames) state = "Starting…";
+    else state = (current.stream.waiting ? "Waiting" : "Live") +
+      (current.touch && !viewOnly.checked ? " · control" : " · view only");
+  } else if (current.preparation) state = "Comparing…";
+  else if (current.busy) state = "Updating…";
+  else state = placeholder.hidden ? "Still frame" : "Connected";
+  if (state !== displayState.textContent) displayState.textContent = state;
+}
+
 function buttons() {
   connect.disabled = !navigator.usb || !window.isSecureContext || selecting || closing || !!current;
   capture.disabled = !current?.ready || current.busy;
@@ -90,6 +110,11 @@ function buttons() {
   transport.querySelector('option[value="lossless"]').disabled = !current?.link?.lossless;
   stream.disabled = !current?.ready || !current.link.bulkEndpoint || transport.value === "ep0" ||
     (current.busy && !current.stream);
+  viewSwitch.hidden = !current?.ready || !current.touch;
+  document.body.classList.toggle("connected", !!current?.ready);
+  document.body.classList.toggle("streaming", !!current?.stream);
+  document.body.classList.toggle("comparing", !!current?.preparation);
+  showDisplayState();
 }
 
 async function endSession(session, reason, error = false) {
@@ -133,6 +158,7 @@ function transferError(error) {
 
 connect.addEventListener("click", async () => {
   if (selecting || current || closing) return;
+  const focused = document.activeElement === connect;
   selecting = true;
   buttons();
   message("Choose the oscilloscope in the browser’s USB picker.");
@@ -166,6 +192,10 @@ connect.addEventListener("click", async () => {
   } finally {
     selecting = false;
     buttons();
+    if (focused && (document.activeElement === document.body || document.activeElement === connect)) {
+      const next = !current?.ready ? connect : stream.disabled ? capture : stream;
+      next.focus({ preventScroll: true });
+    }
   }
 });
 
@@ -250,11 +280,17 @@ async function drawFrame(session, path, run, signal) {
   const waitForPaint = !!(stats && baseline);
   const frame = await readFrameData(session.link, path, {
     fast: !!run && !waitForPaint, timing, signal, nextUpdate: !!run?.frames,
+    // The stream consumes one complete frame before requesting the next.
+    decodeBuffer: run && path === "lossless"
+      ? (run.decodeBuffer ??= new Uint8Array(screen.width * screen.height * 2)) : undefined,
     onWaiting() {
       if (current !== session || signal.aborted) return;
       if (run) {
         run.waiting = true;
-        showStreamStatus(session);
+        // Keep the text above a live LCD stable during trigger waits. A
+        // wrapped status line would shift the display under a held pointer.
+        if (run.frames) showDisplayState();
+        else showStreamStatus(session);
       } else {
         message("Connected. Waiting for the scope display to update…");
       }
@@ -275,7 +311,7 @@ async function drawFrame(session, path, run, signal) {
     run.frames++;
     if (run.waiting) {
       run.waiting = false;
-      showStreamStatus(session);
+      if (run.frames > 1) showDisplayState();
     }
     if (stats && stats === run.stats) {
       const submitted = performance.now();
@@ -288,7 +324,11 @@ async function drawFrame(session, path, run, signal) {
       timing.canvas = submitted - painting;
       recordTiming(stats, timing, submitted);
     }
-    session.touch?.setLive(true);
+    if (run.frames === 1) {
+      session.touch?.setLive(!viewOnly.checked);
+      showDisplayState();
+      showStreamStatus(session);
+    }
   }
   placeholder.hidden = true;
   frameNumber++;
@@ -452,13 +492,23 @@ stream.addEventListener("click", () => {
 });
 
 function showStreamStatus(session) {
-  if (session.stream?.waiting) {
+  if (session.stream?.waiting && !session.stream.frames) {
     message("Stream active. Waiting for the scope display to update…");
     return;
   }
-  const hint = session.touch ? "Click, drag or hold on the scope display." : "Mouse control requires firmware v0.2.4 or later.";
+  const hint = !session.touch ? "Mouse control requires firmware v0.2.4 or later." :
+    viewOnly.checked ? "View only. Pointer input is blocked." :
+    session.stream.frames ? "Click, drag or hold on the scope display." : "Waiting for the first frame…";
   message(`Streaming over ${labels[transport.value]}. ${hint}`);
 }
+
+viewOnly.addEventListener("change", () => {
+  if (!current?.stream || !current.touch) return;
+  // Never send input to a stale snapshot while waiting for the first live frame.
+  current.touch.setLive(current.stream.frames > 0 && !viewOnly.checked);
+  showDisplayState();
+  showStreamStatus(current);
+});
 
 debug.checked = false;
 debug.addEventListener("change", () => {
@@ -485,8 +535,13 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-disconnect.addEventListener("click", () => {
-  if (current) void endSession(current, "Disconnected. Connect to start another session.");
+disconnect.addEventListener("click", async () => {
+  if (!current) return;
+  const focused = document.activeElement === disconnect;
+  await endSession(current, "Disconnected. Connect to start another session.");
+  if (focused && (document.activeElement === document.body || document.activeElement === disconnect)) {
+    connect.focus({ preventScroll: true });
+  }
 });
 if (navigator.usb && window.isSecureContext) {
   navigator.usb.addEventListener("disconnect", event => {

@@ -5,16 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>FNIRSI DPOS350P · USB viewer</title>
-  <link rel="stylesheet" href="viewer.css?v=c87b4a0e1249">
+  <link rel="stylesheet" href="viewer.css?v=17ed46ebd993">
 </head>
 <body>
   <main>
     <header>
       <div class="viewer-heading">
-        <h1 class="product">FNIRSI DPOS350P</h1>
+        <h1 class="product"><strong>FNIRSI</strong> DPOS350P · USB viewer</h1>
         <!-- offline-download -->
       </div>
-      <div class="actions">
+      <div class="actions" role="group" aria-label="USB display controls">
         <button id="connect" class="primary" type="button" disabled>Connect</button>
         <div id="transport-settings" class="debug-only">
           <label for="transport">Transfer</label>
@@ -26,16 +26,17 @@
         </div>
         <button id="stream" type="button" disabled>Start stream</button>
         <button id="capture" type="button" disabled>Get frame</button>
+        <label id="view-switch" hidden title="Block pointer commands without stopping the stream"><input id="view-only" type="checkbox" autocomplete="off" aria-controls="screen">View only</label>
         <button id="prepare" class="debug-only" type="button" disabled title="Measure Raw and Lossless preparation. Run once in ACQ Run and once in ACQ Stop.">Compare preparation</button>
         <button id="disconnect" type="button" disabled>Disconnect</button>
-        <button id="fullscreen" type="button" aria-pressed="false" aria-controls="screen">Fit to window</button>
+        <button id="fullscreen" type="button" aria-pressed="false" aria-controls="screen" title="Fit the display to this window. Press Esc to restore the native size.">Fit to window</button>
         <label class="debug-switch"><input id="debug" type="checkbox" autocomplete="off" aria-controls="transport-settings prepare summary diagnostics">Debug</label>
       </div>
     </header>
     <p id="status" role="status">Checking WebUSB availability…</p>
     <div class="screen-area">
       <div class="display">
-        <canvas id="screen" width="1022" height="600" aria-label="Oscilloscope display"></canvas>
+        <canvas id="screen" width="1022" height="600" role="img" aria-label="Oscilloscope display" aria-describedby="display-state status"></canvas>
         <div id="placeholder">
           <div>
             <strong>Waiting for the first frame</strong>
@@ -46,7 +47,8 @@
       </div>
     </div>
     <footer>
-      <span>1022 × 600 <span class="separator">/</span> RGB565</span>
+      <span id="display-state">Offline</span>
+      <span class="resolution">1022 × 600 <span class="separator">/</span> RGB565</span>
       <span class="readouts">
         <span id="fps" title="Complete frames submitted to the browser canvas per second" hidden></span>
         <output id="metrics" aria-live="off" aria-label="Last capture details" title="RGB565 payload bytes, raw-to-payload ratio, elapsed capture time including decode, and payload MB/s"></output>
@@ -63,6 +65,6 @@
       <output id="prep-result" aria-live="polite"></output>
     </div>
   </main>
-  <script type="module" src="viewer.mjs?v=bafe1645da68"></script>
+  <script type="module" src="viewer.mjs?v=74ba39d22da0"></script>
 </body>
 </html>

@@ -10,7 +10,7 @@ const { SnapshotProbe } = require("./check-usb-snapshot.cjs");
 async function main() {
     const { WIDTH, HEIGHT, FRAME_BYTES } = await import("../web/lcd.mjs");
     const { readFrameData } = await import("../web/usb-display.mjs");
-    const archive = path.join(__dirname, "../docs/evidence/hardware/v0.1.17");
+    const archive = path.join(__dirname, "../docs/evidence/hardware");
     const files = process.argv.length > 2 ? process.argv.slice(2) :
         fs.readdirSync(archive).filter(name => /^\d+\.png$/.test(name)).map(name => path.join(archive, name));
     assert.ok(files.length, "No scope screenshots found");
