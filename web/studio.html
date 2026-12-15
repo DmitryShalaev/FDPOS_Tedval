@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DPOS350P Studio</title>
+  <link rel="stylesheet" href="studio.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <strong>FNIRSI</strong><span>DPOS350P Studio</span>
+    </div>
+    <div class="tabs" role="group" aria-label="Режим работы">
+      <button id="scopeTab" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M2 3h20v15H2zM5 10c4-12 9 12 14 0M9 21h6"/></svg>Осциллограф</button>
+      <button id="bodeTab" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 3v18h18M6 17c6 0 4-11 9-11s2 6 7 6M6 8h4m3 5 2 2m3 2h3"/></svg>Боде</button>
+    </div>
+    <span id="link" role="status">USB отключён</span>
+    <button id="connect"><svg viewBox="0 0 24 24"><path d="M12 19V4m-2 2 2-3 2 3M5 10v3l7 4m7-8v2l-7 4"/><circle cx="5" cy="8" r="1.5"/><path d="M17 6h4v3h-4z"/><circle cx="12" cy="20" r="1.5"/></svg><span>Подключить USB</span></button>
+    <button id="journal" title="Журнал"><svg viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/></svg>Журнал</button>
+    <button id="help" title="Справка"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 10a3 3 0 1 1 4 2.8q-1 .4-1 2M12 17v.2"/></svg>Справка</button>
+  </header>
+  <main id="scopePanel">
+    <section id="monitor">
+      <div class="toolbar">
+        <strong id="screenSource">Демо</strong>
+        <button id="pause" title="Пауза только на ПК"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path id="pausePath" d="M9 8v8m6-8v8"/></svg><span>Пауза</span></button>
+        <button id="frame" hidden>Один кадр</button>
+        <button id="lock" hidden aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12Q12-4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>Только просмотр</button>
+        <button id="shot" title="Сохранить PNG"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>Снимок</button>
+        <button id="record" title="Записать экран в WebM"><i></i><span>Запись</span></button>
+        <button id="full" class="icon" title="На весь экран" aria-label="На весь экран"><svg viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg></button>
+      </div>
+      <div id="viewport">
+        <div id="glass">
+          <div id="lcdFrame">
+            <canvas id="screen" width="1022" height="600" aria-label="Экран DPOS350P" hidden></canvas>
+            <canvas id="preview" width="1022" height="600" aria-label="Демонстрационные сигналы"></canvas>
+            <canvas id="halfSize" width="511" height="300" aria-hidden="true" hidden></canvas>
+          </div>
+        </div>
+        <div id="waiting" hidden>Ожидание экрана прибора…</div>
+      </div>
+      <div id="screenInfo">
+        <span id="streamState"></span>
+        <div id="viewTools" hidden>
+          <select id="lcdZoom" aria-label="Масштаб экрана на ПК" title="Масштаб изображения на ПК">
+            <option value="fit">Вписать</option><option value="native">1:1</option>
+            <option value="1.5">×1,5</option><option value="2">×2</option><option value="3">×3</option>
+          </select>
+          <button id="moveView" aria-pressed="false" title="Перемещать увеличенное изображение без касаний прибора">Сдвиг</button>
+        </div>
+        <span id="streamStats"></span>
+      </div>
+    </section>
+    <aside id="demoPanel">
+      <div class="sidehead"><b>Демо-сигнал</b>
+        <button id="fitDemo" title="Подобрать развёртку и масштабы видимых каналов">Авто</button>
+        <button id="defaults" title="Вернуть исходный демо-сигнал">Сброс</button></div>
+      <div id="shape" role="group" aria-label="Форма сигнала">
+        <button data-wave="sine" aria-pressed="true" title="Синус"><svg viewBox="0 0 32 20"><path d="M1 10Q8-7 16 10T31 10"/></svg>Синус</button>
+        <button data-wave="square" aria-pressed="false" title="Меандр"><svg viewBox="0 0 32 20"><path d="M1 16h5V4h10v12h10V4h5"/></svg>Меандр</button>
+        <button data-wave="triangle" aria-pressed="false" title="Треугольник"><svg viewBox="0 0 32 20"><path d="M1 10 8 3l15 14 8-7"/></svg>Треуг.</button>
+      </div>
+      <div class="row"><label for="frequency">Частота</label>
+        <input id="frequency" inputmode="decimal" value="1000">
+        <select id="frequencyUnit" aria-label="Единица частоты демо"><option value="1">Гц</option><option value="1000">кГц</option><option value="1000000">МГц</option></select>
+      </div>
+      <label>Развёртка<select id="timebase"></select></label>
+      <div class="channel ch1">
+        <button id="visible1" aria-pressed="true" title="Показать или скрыть CH1">CH1</button>
+        <select id="scale1" aria-label="Масштаб CH1"></select>
+        <label>Vpp, В<input id="amplitude1" inputmode="decimal" aria-label="Размах CH1, В"></label>
+        <label>DC, В<input id="bias1" inputmode="decimal" aria-label="Смещение CH1, В"></label>
+      </div>
+      <div class="channel ch2">
+        <button id="visible2" aria-pressed="true" title="Показать или скрыть CH2">CH2</button>
+        <select id="scale2" aria-label="Масштаб CH2"></select>
+        <label>Vpp, В<input id="amplitude2" inputmode="decimal" aria-label="Размах CH2, В"></label>
+        <label>DC, В<input id="bias2" inputmode="decimal" aria-label="Смещение CH2, В"></label>
+      </div>
+      <label for="angle">Фаза CH2, °<input id="angle" inputmode="numeric" value="-60"></label>
+      <input type="range" aria-label="Фаза CH2, градусы" min="-180" max="180" value="-60" id="phaseShift">
+      <div class="usbHint">
+        <div class="row" id="connectionMode"><b>Подключение</b>
+          <select id="transport" aria-label="Режим передачи" title="Режим передачи экрана по USB">
+            <option value="auto">USB авто</option><option value="bulk">Bulk</option><option value="ep0">EP0</option>
+          </select>
+        </div>
+        <p>На приборе выберите «Система → Подкл. USB → Screen Mirroring and Control».</p>
+        <button id="tryBode">Демо Боде <span>→</span></button>
+      </div>
+    </aside>
+  </main>
+  <main id="bodePanel" hidden>
+    <section class="display">
+      <div class="toolbar">
+        <button id="fetch" disabled><svg viewBox="0 0 24 24"><path d="M3 4h18v13H3zM7 21h10M12 7v7m-3-3 3 3 3-3"/></svg>С прибора</button>
+        <button id="reference"><svg viewBox="0 0 24 24"><path d="M3 3v17h18M6 9h6l8 7M6 5h7l7 6"/></svg>Эталон</button>
+        <button id="files"><svg viewBox="0 0 24 24"><path d="M2 5h8l2 3h10v12H2zM2 11h20"/></svg>Файлы</button>
+        <button id="data"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 9h18M3 14h18M9 4v16"/></svg>Точки</button>
+        <button id="csv"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>CSV</button>
+        <button id="png"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>Снимок</button>
+      </div>
+      <nav aria-label="График">
+        <button data-mode="both" aria-pressed="true">АЧХ + ФЧХ</button>
+        <button data-mode="split" aria-pressed="false">Раздельно</button>
+        <button data-mode="gain" aria-pressed="false">АЧХ</button>
+        <button data-mode="phase" aria-pressed="false">ФЧХ</button>
+        <button data-mode="volts" aria-pressed="false">Размах</button>
+        <button data-mode="wave" aria-pressed="false">Сигнал</button>
+        <button id="reset" title="Сбросить масштаб">Авто</button>
+      </nav>
+      <div class="legend">
+        <button id="legend1" class="gain">━ Усиление, дБ</button>
+        <button id="legend2" class="phase">━ Фаза, °</button>
+        <button id="xScale" title="Переключить шкалу графика без нового измерения">X · Лог</button>
+        <button id="unwrap" aria-pressed="false" title="Развернуть фазу без скачка между −180° и +180°">Фаза ±180°</button>
+        <button id="margins" title="Пересечения 0 дБ и −180° для петли обратной связи">Запасы</button>
+        <select id="recordHz" aria-label="Осциллограмма на частоте" hidden></select>
+        <button id="alignChannels" title="Одинаковые В/дел для CH1 и CH2 с нулём по центру" hidden>Общая шкала</button>
+        <span id="refName"></span><strong id="result"></strong>
+        <span id="source"></span>
+      </div>
+      <div id="chart">
+        <canvas id="plot" aria-label="График измерений Боде"></canvas>
+        <div id="welcome">
+          <h1>Анализатор АЧХ и ФЧХ</h1>
+          <div class="diagram"><b>GEN</b> → <b class="ch1">CH1</b> → <span>Цепь</span> → <b class="ch2">CH2</b></div>
+          <p>На приборе выберите режим USB<br>Screen Mirroring and Control</p>
+          <button id="startUsb" class="primary">Подключить DPOS350P</button>
+          <button id="demo">Демо без прибора</button>
+        </div>
+        <div id="empty" hidden></div>
+      </div>
+      <div id="axisBar" role="group" aria-label="Масштаб и положение графика">
+        <select id="axisKey" aria-label="Ось графика"></select>
+        <div><button id="zoomOut" aria-label="Уменьшить масштаб">−</button>
+          <input id="divValue" aria-label="Цена деления" inputmode="decimal">
+          <span id="divUnit"></span><button id="zoomIn" aria-label="Увеличить масштаб">+</button></div>
+        <div><label for="midValue">Центр</label>
+          <button id="panDown" aria-label="Уменьшить центр оси">−</button>
+          <input id="midValue" aria-label="Центр оси" inputmode="decimal">
+          <span id="midUnit"></span><button id="panUp" aria-label="Увеличить центр оси">+</button></div>
+        <button id="autoAxis" title="Автомасштаб выбранной оси">Авто оси</button>
+      </div>
+      <section id="readout">
+        <div class="readings">
+          <div class="cursor" id="c1"></div>
+          <div class="cursor" id="c2"></div>
+          <div class="cursor" id="delta"></div>
+          <div class="sub" id="details"></div>
+        </div>
+        <div class="markers">
+          <div class="row"><label for="base">Отсчёт</label><select id="base"><option value="peak">Пик</option><option value="lf">Плато НЧ</option><option value="cursor">Курсор C1</option></select><span id="baseDb"></span></div>
+          <div id="bounds"></div>
+        </div>
+      </section>
+    </section>
+    <aside>
+      <div class="sidehead"><b>Проход</b>
+        <select id="preset" aria-label="Задать диапазон">
+          <option value="">Диапазон…</option><option value="audio">20 Гц – 20 кГц</option>
+          <option value="low">10 Гц – 100 кГц</option><option value="radio">100 кГц – 30 МГц</option>
+          <option value="all">10 Гц – 30 МГц</option><option value="cursors">Между C1 и C2</option>
+        </select><button id="modelToggle">Демо</button></div>
+      <fieldset id="settings">
+        <label id="models" hidden>Демо · 1 кГц<select id="model"><option value="band">Полосовой</option><option value="low">ФНЧ</option><option value="high">ФВЧ</option><option value="flat">Напрямую</option><option value="loop">Петля ОС</option></select></label>
+        <div class="row"><label for="from">Начало</label><input id="from" inputmode="decimal" value="10"><select id="fromUnit" aria-label="Единица начала"><option value="Hz">Гц</option><option value="kHz">кГц</option><option value="MHz">МГц</option></select></div>
+        <div class="row"><label for="to">Конец</label><input id="to" inputmode="decimal" value="100"><select id="toUnit" aria-label="Единица конца"><option value="Hz">Гц</option><option value="kHz" selected>кГц</option><option value="MHz">МГц</option></select></div>
+        <label>Шаг частоты<select id="spacing"><option value="log">Логарифм.</option><option value="linear">Линейный</option></select></label>
+        <label>Число точек<input id="points" inputmode="numeric" value="81"></label>
+        <div class="row" id="amplitudeRow"><label for="vpp">Размах GEN</label><input id="vpp" inputmode="decimal" value="1.000">
+          <select id="vppUnit" aria-label="Единица размаха"><option value="V">В</option><option value="mV">мВ</option></select></div>
+        <div class="row" id="dcRow"><label for="offset">DC GEN</label><input id="offset" value="0.000" inputmode="decimal">
+          <select id="offsetUnit" aria-label="Единица смещения"><option value="V">В</option><option value="mV">мВ</option></select>
+          <button id="zeroOffset" type="button" title="Обнулить смещение GEN">0</button></div>
+        <output id="drive" for="vpp offset"></output>
+        <label>Пауза, мс<input id="wait" inputmode="numeric" value="250"></label>
+        <label>Усреднение<select id="averages"><option value="1">Выкл.</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option><option value="auto">Авто</option></select></label>
+        <label class="check"><input type="checkbox" id="refine">Уточнить перепады</label>
+      </fieldset>
+      <div class="meter">
+        <div class="row"><span id="progress">Готовность</span><span id="count">0 / 81</span></div>
+        <progress value="0" max="81" aria-label="Ход измерений"></progress>
+        <div id="peak">Пик —</div>
+        <div id="quality">Полоса —</div>
+      </div>
+      <div class="actions">
+        <button id="external" title="Одна частота по полю «Начало», без управления GEN">Измерить входы</button>
+        <button id="single" title="Одна частота по полю «Начало» с GEN">Одна частота</button>
+        <button id="run">▶ &nbsp;Начать проход</button>
+        <button id="stop" hidden>■ &nbsp;Стоп</button>
+      </div>
+    </aside>
+  </main>
+  <footer><span id="notice" role="status"></span><span>DPOS350P Studio 1.2.3 · Plus T8c</span></footer>
+  <dialog id="sheet" aria-labelledby="heading">
+    <div class="row title"><b id="heading"></b><button id="close" aria-label="Закрыть">✕</button></div>
+    <section id="filePane">
+      <h3>Параметры прохода</h3>
+      <div class="row"><button id="saveProfile">Сохранить профиль</button><button id="loadProfile">Открыть профиль</button></div>
+      <h3>Результаты</h3>
+      <div class="row"><button id="saveCsv">Таблица CSV</button><button id="savePng">Снимок PNG</button><button id="report">Отчёт TXT</button></div>
+      <div class="row"><button id="saveWave">Сигнал CH1 и CH2 · CSV</button></div>
+      <p>Сохранить кривую или открыть измерение для сравнения можно в меню «Эталон».</p>
+    </section>
+    <section id="refPane">
+      <p id="refInfo"></p>
+      <div class="row"><button id="store">Текущий в эталон</button><button id="removeRef">Убрать</button></div>
+      <div class="row"><button id="saveRef">Сохранить текущий</button><button id="loadRef">Открыть эталон</button></div>
+      <h3>Допуски сравнения</h3>
+      <label>Усиление ± дБ<input id="gainTol" value="0.5" inputmode="decimal"></label>
+      <label>Фаза ± °<input id="phaseTol" value="2" inputmode="decimal"></label>
+      <button id="apply" class="primary">Применить</button>
+    </section>
+    <section id="logPane"><pre id="log"></pre><button id="saveLog">Сохранить журнал</button></section>
+    <section id="tablePane"><div id="table"></div></section>
+    <section id="marginPane">
+      <p>Расчёт применим, если CH2/CH1 задаёт петлевое усиление системы с отрицательной обратной связью. Приведены все пересечения в измеренном диапазоне.</p>
+      <div id="crossings"></div>
+      <p>Для пересечения нужны точки по обе стороны уровня. Пропуски, касания, плато и шаги фазы от 180° исключены. Между точками используется логарифм частоты. При нескольких переходах оцените каждый отдельно.</p>
+    </section>
+    <section id="helpPane">
+      <h3>DPOS350P Studio 1.2.3 · Plus T8c</h3>
+      <p>Откройте файл в Edge или Chrome. На приборе выберите «Система → Подкл. USB → Screen Mirroring and Control». Вернитесь к осциллографу и закройте другие программы управления USB.</p>
+      <details id="helpScope"><summary>Управление осциллографом</summary>
+      <p>В демо задайте частоту, размах Vpp и смещение DC по каждому каналу. «Авто» подбирает масштабы без сброса сигнала. Перетащите трассу по вертикали. Колесо меняет развёртку, Ctrl + колесо меняет масштаб ближайшего канала. Кнопки CH1 и CH2 скрывают и показывают трассы.</p>
+      <p>При подключении по USB выберите масштаб экрана под осциллограммой. «1:1» отображает исходные 1022 × 600 точек. Включите «Сдвиг» для перемещения увеличенного изображения. Повторное нажатие возвращает прежний режим управления. «Вписать» показывает весь экран.</p>
+      <p>Управляйте прибором прямо на изображении экрана. Щелчок, удержание и перетаскивание работают и в меню. «Только просмотр» блокирует ввод с ПК.</p>
+      <p>На главной сетке работают горячие клавиши. Пробел переключает RUN/STOP, A включает автонастройку, 1 и 2 открывают каналы, H — развёртку, T — триггер, G — генератор, M — измерения.</p>
+      <p>«Пауза» замораживает трансляцию на ПК. Для остановки развёртки на приборе нажмите RUN/STOP. Снимки сохраняются в PNG, запись экрана — в WebM. По умолчанию режим передачи выбирается автоматически. При проблемах с Bulk выберите EP0.</p>
+      </details>
+      <details id="helpBode"><summary>Анализатор Боде</summary>
+      <p>Перед проходом вернитесь к сетке осциллографа и закройте меню и вольтметр. Переключение на вкладку «Боде» освобождает экран, сохраняя USB-подключение. Для возврата дождитесь окончания или остановите проход.</p>
+      <p>Подайте GEN на вход цепи и CH1, выход цепи подключите к CH2. Проверьте множители щупов, размах и обе вершины синуса. «DC GEN» задаёт постоянную составляющую выхода на T8. На T7 доступно только 0 В. При ненулевом смещении T8c подстраивает порог триггера по середине сигнала CH1. Для остановки коснитесь прибора или нажмите Esc.</p>
+      <p><b>После завершения или остановки прохода с GEN проверьте выход на приборе.</b> Прошивка T8c программно задаёт 0 В. Выход остаётся электрически подключённым. На T8 и T8a генерация может продолжаться. Все ревизии T8 отображаются в Studio как USB T8. Точную ревизию смотрите в меню «Система» прибора.</p>
+      <p>«Измерить входы» использует внешний синус на частоте «Начало» и оставляет GEN без изменений. «С прибора» загружает последний законченный проход встроенного анализатора.</p>
+      <p>Частоты от 10 Гц до 30 МГц, 2–501 точка, 0,010–5 В от пика до пика. Автоусреднение берёт 4–32 записи. Уточнение добавляет точки между соседними измерениями с перепадом более 0,75 дБ или 8°.</p>
+      <p>Щелчок ставит C1, Shift + щелчок ставит C2. «Диапазон → Между C1 и C2» переносит частоты курсоров в следующий проход. «X» меняет только вид уже полученных данных. «Фаза» разворачивает фазу между пропусками.</p>
+      <p>Выберите ось под графиком. Введите цену деления и значение в центре или используйте кнопки ±. Колесо и перетаскивание по шкале управляют этой осью. На сетке Ctrl выбирает вертикаль, Ctrl + Shift — фазу или CH2. Двойной щелчок сбрасывает масштаб. Центр оси не меняет напряжение GEN.</p>
+      <p>В «Сигнале» выберите частоту записи или откройте строку в «Точках». Нажмите CH1 или CH2, чтобы скрыть канал. «Общая шкала» совмещает нули и задаёт одинаковые В/дел. Здесь размах и DC относятся к последнему захвату, в таблице показано среднее по повторам. На записи отводится 32 МиБ на проход.</p>
+      <p>Усиление равно 20 log₁₀(CH2 / CH1). Отставание CH2 даёт отрицательную фазу. Пропуски исключаются из расчётов. Причины приведены в таблице точек.</p>
+      <p>«Запасы» показывает запас по фазе на частотах пересечения 0 дБ и запас по усилению при −180°. Используйте этот режим при измерении петлевого усиления. Для примера выберите в демо «Петля ОС».</p>
+      </details>
+    </section>
+    <div id="warning" role="alert"></div>
+  </dialog>
+  <input id="file" type="file" accept=".json,application/json" hidden>
+  <script type="module" src="studio.mjs"></script>
+</body>
+</html>

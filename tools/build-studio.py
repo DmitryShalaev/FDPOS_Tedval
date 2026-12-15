@@ -1,0 +1,42 @@
+"""Build DPOS350P Studio as a standalone offline application."""
+
+import argparse
+import base64
+import hashlib
+import re
+import runpy
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "web"
+OUT = ROOT / "build" / "plus" / "DPOS350P_Studio.html"
+CANDIDATE = ROOT / "testing" / "plus-t8" / OUT.name
+
+
+def build():
+    module_url = runpy.run_path(str(ROOT / "tools" / "build-usb-viewer.py"))["module_url"]
+    html = (WEB / "studio.html").read_text(encoding="utf-8")
+    css = (WEB / "studio.css").read_text(encoding="utf-8")
+    if re.search(r"@import\b|\burl\s*\(|</style", css, re.I):
+        raise ValueError("External dependency in studio.css")
+    html = html.replace('<link rel="stylesheet" href="studio.css">', '<style>\n' + css + '</style>')
+    html = html.replace('<script type="module" src="studio.mjs"></script>',
+                        '<script type="module">import "' + module_url("studio.mjs") + '";</script>')
+    if re.search(r"<link\b|\bsrc\s*=", html) or html.count("<style>") != 1 or "data:text/javascript" not in html:
+        raise ValueError("Check the offline page dependencies")
+    icon = (ROOT / "desktop" / "studio.svg").read_text(encoding="utf-8")
+    data = base64.b64encode(icon.encode("utf-8")).decode("ascii")
+    html = html.replace("</head>", f'  <link rel="icon" href="data:image/svg+xml;base64,{data}">\n</head>')
+    return html.encode("utf-8")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Compare against testing/plus-t8")
+    args = parser.parse_args()
+    output = build()
+    OUT.parent.mkdir(exist_ok=True, parents=True)
+    OUT.write_bytes(output)
+    print(OUT, hashlib.sha256(output).hexdigest())
+    if args.check and output != CANDIDATE.read_bytes():
+        raise SystemExit("Packaged Studio HTML differs from the rebuilt client")

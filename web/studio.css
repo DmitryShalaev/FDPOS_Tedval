@@ -1,0 +1,311 @@
+:root {
+  color-scheme: dark;
+  --panel: #212121;
+  --text: #e5e5e5;
+  --dim: #bababa;
+  --line: #424444;
+  --blue: #008cff;
+  --orange: #ff9800;
+  --green: #30f532;
+  font: 14px "Segoe UI", Arial, sans-serif;
+  color: var(--text);
+  background: #000;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; height: 100dvh; min-height: 575px; display: grid; grid-template-rows: 58px minmax(0, 1fr) 30px; grid-template-columns: minmax(0, 1fr); gap: 4px }
+button, input, select {
+  font: inherit; color: inherit; background: #404341; border: 0; border-radius: 0;
+  min-width: 0; min-height: 31px; padding: 4px 9px;
+}
+button, select { cursor: pointer }
+button:disabled { color: #929292; cursor: default }
+button:enabled:hover, select:hover { background-color: #565656 }
+button[aria-pressed=true], button.primary { background: var(--blue); color: #000; font-weight: 600; text-shadow: none }
+button[aria-pressed=true]:enabled:hover, button.primary:hover { background: #34a4ff }
+button:enabled:active { transform: translateY(1px) }
+:focus-visible { outline: 2px solid #68c4ff; outline-offset: -2px }
+button[aria-pressed=true]:focus-visible, .primary:focus-visible { outline-color: white }
+input, select { background: #111; color: #fff; text-align: right; border: 1px solid var(--line); width: 108px }
+select { background: #393939; border: 0 }
+input:invalid, input[aria-invalid=true] { border-color: #f66 }
+input[type=checkbox] { width: 17px; min-height: 17px; margin: 0; accent-color: var(--blue) }
+header, main, nav, .row, .sidehead, label, .legend, .actions, footer, .cursor, .tabs, .brand, .toolbar, .channel, #screenInfo { display: flex; align-items: center; gap: 6px }
+main, nav, .actions { align-items: stretch }
+main { gap: 4px }
+header > :not(.tabs), header button, nav button, aside, .readings, .markers, footer, #screenInfo { background: var(--panel) }
+nav button, .actions button { flex: 1 }
+header { align-items: stretch; gap: 4px }
+svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none; flex: none }
+.brand { flex: 1.2; flex-direction: column; justify-content: center; gap: 1px; min-width: 132px; color: var(--dim); font-size: .92rem }
+.brand strong { color: #fff; font: italic 900 21px Arial, sans-serif; letter-spacing: 1px; transform: scaleX(1.17) }
+header button, .toolbar button, #shape button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap }
+header button { flex: 1; flex-direction: column; gap: 3px; padding: 3px 6px; font-size: 1rem; text-shadow: 1px 1px #000 }
+header svg { width: 23px; height: 23px; stroke-width: 2.1 }
+header button:not([aria-pressed=true]):enabled svg { filter: drop-shadow(1px 2px #000) }
+#connect { flex: 1.25; min-width: 138px }
+#connect:not(.connected) svg { color: #159aff }
+#connect.connected svg, #pause svg { color: var(--green) }
+.icon { width: 40px; padding: 3px }
+.icon svg { width: 20px; height: 20px }
+.tabs { align-items: stretch; flex: 2.3; gap: 4px }
+.tabs button { min-width: 102px }
+#link { display: flex; align-items: center; justify-content: center; flex: 1.6; min-width: 137px; white-space: nowrap; font-size: .92rem }
+#link::before, #record i { display: inline-block; content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 7px }
+#link:not(.ok,.gain), #screenInfo, footer { color: var(--dim) }
+.toolbar { align-items: stretch; gap: 4px; flex-wrap: wrap; margin-bottom: 4px }
+.toolbar button, #screenSource { background: var(--panel); flex: 1 1 auto; padding: 6px 8px; min-height: 36px }
+.toolbar button { min-width: max-content }
+.toolbar button[aria-pressed=true] { background: var(--blue) }
+.toolbar #full { flex: .4 }
+#monitor, aside, .display { overflow: hidden }
+#monitor { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; flex: 1; min-width: 0; min-height: 0; background: #000 }
+#monitor:fullscreen { width: 100vw; height: 100dvh }
+#screenSource { display: grid; place-items: center; font-size: .94rem; font-weight: 600; white-space: nowrap }
+#record i { margin: 0; background: #ff776d }
+#record.recording { color: #ff968d; background: #48262a }
+#record.recording i { border-radius: 1px }
+#viewport { display: grid; place-items: center; position: relative; container-type: size; background: #000 }
+#glass { position: absolute; inset: 0; display: flex; overflow: auto; scrollbar-color: #6a6a6a #222 }
+#lcdFrame { --fit: min(100cqw, 100cqh * 1022 / 600); margin: auto; flex: none; position: relative; width: calc(var(--fit) * var(--zoom, 1)); aspect-ratio: 1022 / 600 }
+#lcdFrame.native { width: 1022px }
+#viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none }
+#halfSize, #waiting { pointer-events: none }
+#screen.panning { cursor: grab }
+#screen.panning:active { cursor: grabbing }
+#preview { cursor: ns-resize }
+#screen[data-touch=active] { cursor: pointer }
+#waiting { position: absolute; color: var(--dim) }
+#screenInfo { justify-content: space-between; padding: 4px 10px; font-size: .91rem; margin-top: 4px; min-height: 28px }
+#screenInfo:has(#viewTools:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) }
+#viewTools { display: flex; gap: 4px }
+#viewTools > * { padding: 2px 6px; min-height: 26px; font-size: inherit }
+#viewTools select { width: 92px }
+#viewTools button { min-width: 62px }
+#streamState { line-height: 1.3 }
+#streamStats { text-align: right; text-wrap: balance }
+#demoPanel { gap: clamp(6px, 1.17vh, 14px) }
+#demoPanel label > :is(input, select) { width: 49%; min-height: 34px }
+#demoPanel .row label { width: 30% }
+#demoPanel .row input { flex: 1 }
+#fitDemo { margin-left: auto; color: #58bbff }
+#frequencyUnit { width: 65px }
+#demoPanel :is(input,select) { font-variant-numeric: tabular-nums }
+#shape { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px }
+#shape button { flex-direction: column; padding: 9px 4px; gap: 3px; font-size: .92rem }
+#shape svg { width: 32px; height: 20px }
+.channel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px; padding-top: 11px; border-top: 1px solid var(--line) }
+.channel select { width: 100% }
+#demoPanel .channel input { flex: 1; padding-inline: 5px }
+.channel label { font-size: .94rem }
+.channel:has([aria-pressed=false]) label { color: var(--dim) }
+.ch1 button[aria-pressed=true] { color: black; background: #ff0 }
+.ch2 button[aria-pressed=true] { color: black; background: #0ff }
+.channel button[aria-pressed=false] { color: var(--dim); text-decoration: line-through }
+#phaseShift { accent-color: var(--blue); width: 100%; padding: 0; margin: -5px 0 0; min-height: 18px }
+#angle { color: #0ff }
+.usbHint { margin: auto 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: .94rem }
+.usbHint p { color: var(--dim); line-height: 1.45 }
+.usbHint p { margin: 6px 0 12px }
+#connectionMode #transport { min-height: 27px; padding-block: 2px }
+#tryBode { width: 100%; display: flex; justify-content: space-between; align-items: center; padding-inline: 12px }
+#tryBode span { font-size: 0; width: 20px; height: 14px; background: var(--blue); clip-path: polygon(0 0,65% 0,100% 50%,65% 100%,0 100%) }
+.ch1 { color: #ff0 }
+.ch2 { color: #0ff }
+main, .display, aside, #chart { min-height: 0; min-width: 0 }
+.display { flex: 1; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto }
+nav { gap: 4px }
+nav button { white-space: nowrap; padding: 6px 4px }
+nav button:first-child, nav button:nth-child(2) { flex: 1.25 }
+#reset { flex: .7; color: #82caff }
+.legend { gap: 8px; padding: 4px 6px; font-size: .92rem; min-height: 30px; background: #000; flex-wrap: wrap }
+.legend button, .legend select { padding: 2px 6px; min-height: 24px; font-size: inherit; background: var(--panel) }
+.legend button[aria-pressed=true] { color: #fff; background: #07599d }
+.legend select { width: auto; max-width: 154px }
+#legend1, #legend2 { background: transparent; padding-inline: 2px }
+#legend1:enabled:hover, #legend2:enabled:hover { background: #303030 }
+.legend .muted { opacity: .6; text-decoration: line-through }
+#axisBar, #axisBar > div { display: flex; align-items: center; gap: 3px }
+#axisBar { flex-wrap: wrap; padding: 4px 7px; background: var(--panel); justify-content: space-between; gap: 6px; margin: 4px 0 }
+#axisBar.inactive { visibility: hidden }
+#axisBar input, #axisBar select, #axisBar button { min-height: 29px; padding: 3px 6px }
+#axisBar input, #axisKey { width: clamp(80px, 7vw, 115px) }
+#axisBar button:not(#autoAxis) { font-size: 15px; width: 30px }
+#axisBar label, #axisBar span { color: var(--dim); font-size: .9rem; margin-inline: 4px }
+#axisBar #divUnit { min-width: 54px }
+#axisBar #midUnit { min-width: 30px }
+#settings { gap: clamp(4px, .75vh, 10px) }
+#settings input:not([type=checkbox]), #settings select { min-height: clamp(28px, 4.1vh, 36px) }
+#dcRow label, #amplitudeRow label { width: 34% }
+#zeroOffset { min-width: 26px; padding: 2px 6px; min-height: 28px }
+#settings :is(#dcRow,#amplitudeRow) select { width: 54px }
+#drive { text-align: right; font-size: .9rem; color: var(--dim) }
+#drive.bad { color: #ff9284 }
+#preset { flex: 1; max-width: 150px; font-size: .92rem; text-align: left; min-height: 25px; padding: 2px 4px }
+#bodePanel .actions { position: sticky; bottom: 0; background: var(--panel); padding: 4px 0 }
+#bodePanel #settings { min-height: max-content }
+.legend > * { white-space: nowrap }
+#source { margin-left: auto; color: var(--dim) }
+#refName { max-width: 26%; overflow: hidden; text-overflow: ellipsis; color: #ccc }
+.gain, #peak, #source.demo { color: var(--orange) }
+.phase { color: #2ba3ff }
+.ok { color: var(--green) }
+.bad, #warning { color: #ff8e7c }
+#chart { background: black; position: relative; overflow: hidden }
+#plot { display: block; position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none }
+#welcome, #empty {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  background: var(--panel); border: 3px solid #000; text-align: center; padding: 20px; width: min(94%, 415px);
+}
+#welcome h1 { font-size: 1.24rem; margin: 0 0 14px; font-weight: normal }
+#welcome p, dialog p { color: #c8c8c8; line-height: 1.45 }
+.diagram { color: #bfbfbf; padding: 9px 5px; background: #000 }
+.diagram > * { margin: 0 5px }
+#empty { pointer-events: none; width: fit-content }
+#readout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(255px, 1fr); gap: 4px }
+.readings, .markers { display: flex; flex-direction: column; justify-content: space-between; gap: 2px; padding: 5px 10px }
+.cursor { display: grid; grid-template-columns: 35px 1.4fr 1.2fr 1fr; min-height: 22px; white-space: nowrap }
+.cursor span { text-align: right }
+.cursor b { color: #eee }
+.sub { color: var(--dim); font-size: .87rem; line-height: 1.4; min-height: 2.8em }
+.markers { font-size: .9rem }
+.row, .sidehead, label { justify-content: space-between }
+.markers select, .sidehead button { min-height: 25px; padding: 2px 6px }
+#baseDb { color: var(--orange); text-align: right }
+#bounds .row { margin-top: 3px }
+#bounds .row span:first-child { color: var(--dim) }
+aside { width: clamp(300px, 23.5vw, 355px); padding: 14px; display: flex; flex-direction: column; overflow-y: auto }
+.sidehead, .title { position: relative }
+.sidehead b, .title b { text-shadow: 1px 1px #000 }
+.sidehead b::before, .title b::before { content: ""; display: inline-block; border: 7px solid transparent; border-left: 9px solid var(--blue); vertical-align: -1px }
+.sidehead { padding-bottom: 6px; border-bottom: 1px solid var(--line); margin-bottom: 5px }
+.sidehead b { font-size: 1.1rem; font-weight: 600; color: #fff }
+fieldset { padding: 0; border: 0; margin: 0 0 7px; min-width: 0; display: grid; gap: clamp(4px, .92vh, 12px) }
+fieldset select, fieldset input { min-height: clamp(30px, 4.4vh, 39px) }
+fieldset label > select, fieldset label > input:not([type=checkbox]) { width: 49% }
+fieldset .row label { width: 31%; flex-shrink: 0 }
+fieldset .row input { flex: 1 }
+fieldset .row select { width: 63px; padding-left: 5px }
+.check { justify-content: start; gap: 8px; cursor: pointer; min-height: 25px }
+.meter { border-top: 1px solid var(--line); padding: 7px 0; margin-top: auto; font-size: .94rem; line-height: 1.5 }
+#count { white-space: nowrap }
+progress { width: 100%; height: 5px; display: block; border: 0; margin: 6px 0; accent-color: var(--blue) }
+progress::-webkit-progress-bar { background-color: #4a4a4a }
+progress::-webkit-progress-value { background-color: var(--blue) }
+.actions { display: grid; grid-template-columns: 1fr 1fr }
+.actions button { min-height: 40px; padding: 5px; line-height: 1.15 }
+#run, #stop { grid-column: 1 / -1; font-size: 1.08rem; background: #303030; color: var(--green); min-height: 44px }
+#run:disabled { color: #aaa; background-color: #333 }
+#run:enabled:hover { background: #424442 }
+#stop { color: white; background: #ad301f }
+footer { padding: 0 16px; gap: 16px; font-size: .9rem; border-top: 1px solid var(--line) }
+footer span:last-child { white-space: nowrap }
+#notice { margin: 0 auto 0 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+footer:has(.bad) { height: max-content; min-height: 100%; align-self: end; padding-block: 4px; z-index: 1 }
+#notice.bad { white-space: normal; overflow-wrap: anywhere }
+dialog { background: var(--panel); color: inherit; border: 4px solid #000; padding: 0 14px 14px; max-width: min(95vw, 640px); min-width: min(420px, 95vw); max-height: 90dvh }
+dialog::backdrop { background: #0009 }
+.title { position: sticky; top: 0; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 1.08rem; padding: 8px 0 }
+h3 { font-weight: normal; color: #65baff; font-size: 1rem; margin: 15px 0 7px }
+#helpPane summary { cursor: pointer; background: #383838; color: #eee; padding: 9px; margin: 5px 0 }
+#helpPane details[open] summary { color: #62bbff }
+#sheet .title { z-index: 1 }
+dialog button { min-height: 35px }
+dialog section > .row, dialog label { gap: 6px; margin: 6px 0 }
+dialog section > .row button { flex: 1 }
+#warning:not(:empty) { margin-top: 12px }
+#log { font-size: 13px; white-space: pre-wrap; max-height: 55vh; overflow-y: auto }
+dialog:has(#tablePane:not([hidden])) { max-width: 97vw }
+#table { overflow: auto; max-height: 72vh }
+#crossings { overflow: auto; max-height: 48vh }
+#crossings table { width: 100% }
+#crossings :is(td,th):first-child { text-align: left }
+table { border-collapse: collapse; white-space: nowrap; font-size: .9rem }
+th, td { padding: 6px 9px; text-align: right; border-bottom: 1px solid #444 }
+th { position: sticky; top: 0; background: #333 }
+tbody tr:hover { background: #414141 }
+tbody tr[tabindex] { cursor: pointer }
+@media (max-height: 730px), (max-width: 1100px) {
+  #axisBar { gap: 4px; padding: 3px }
+  #axisBar input { width: 76px }
+  #axisKey { width: 90px }
+  #axisBar button:not(#autoAxis) { width: 25px }
+  #axisBar label, #axisBar span { margin-inline: 1px }
+  #settings { gap: 3px }
+  #settings input:not([type=checkbox]), #settings select, #zeroOffset { min-height: 25px; padding-block: 2px }
+  #bodePanel .sidehead { margin-bottom: 3px; padding-bottom: 3px }
+  :root { font-size: 13px }
+  body { grid-template-rows: 50px 1fr 27px }
+  header button { gap: 1px }
+  header svg { width: 19px; height: 19px }
+  .brand strong { font-size: 18px }
+  header button, .toolbar button { padding-inline: 7px; min-height: 30px }
+  aside { padding: 7px 9px; width: 275px }
+  #demoPanel { gap: 6px }
+  #demoPanel label > :is(input, select) { min-height: 29px }
+  #demoPanel :is(input,select), #demoPanel .channel button { min-height: 28px; padding-block: 2px }
+  .channel { gap: 4px 8px }
+  .channel, .usbHint { padding-top: 6px }
+  #shape button { padding: 4px }
+  .usbHint p { margin: 4px 0 6px }
+  fieldset { gap: 3px }
+  fieldset select, fieldset input { min-height: 27px; padding-block: 3px }
+  .meter { padding: 4px 0; line-height: 1.25 }
+  .actions button, #run, #stop { min-height: 34px }
+  .readings, .markers { padding: 4px 7px }
+  .legend { gap: 10px }
+  #welcome { padding: 12px }
+  #welcome p { margin: 10px 0 }
+}
+@media (max-width: 880px) {
+  body { display: flex; flex-direction: column; height: auto }
+  header { flex-wrap: wrap }
+  footer span:last-child { display: none }
+  #link { flex: 1; min-width: 130px }
+  #connect { margin-left: auto }
+  main { flex-direction: column }
+  .display { flex: auto; grid-template-rows: auto auto auto minmax(310px, 46vh) auto auto }
+  #monitor { flex: auto }
+  #monitor:not(:fullscreen) #viewport { aspect-ratio: 1022 / 600; width: 100% }
+  aside { width: auto; overflow: visible }
+  fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px }
+  #drive { align-self: center }
+  #axisBar { justify-content: center }
+  .actions { grid-template-columns: 1fr 1fr 1fr }
+  #run, #stop { grid-column: auto }
+  #notice { white-space: normal }
+  footer { flex-wrap: wrap; padding: 5px; position: sticky; bottom: 0; z-index: 1 }
+  footer:has(.bad) { align-self: stretch }
+  #bodePanel .actions { position: static }
+  #demoPanel :is(button,input,select), #demoPanel label > :is(input, select) { min-height: 35px }
+  .toolbar button { min-height: 35px }
+}
+@media (max-width: 750px) {
+  #link { display: none }
+}
+@media (max-width: 640px) {
+  #readout, fieldset { grid-template-columns: minmax(0, 1fr) }
+  nav, .legend { flex-wrap: wrap }
+  nav button, nav button:first-child, nav button:nth-child(2), #reset { flex: 1 1 22% }
+  .tabs { order: 2; flex: 0 0 100% }
+  .tabs button { flex: 1 }
+  .brand { font-size: .8rem; gap: 2px; min-width: 90px }
+  .brand strong { font-size: 1rem }
+  #connect { min-width: 109px; padding: 4px }
+  header button { padding: 3px; font-size: .91rem }
+  .icon { width: 29px }
+  #screenSource { display: none }
+  #screenInfo { padding: 5px 6px; font-size: .87rem; flex-wrap: wrap }
+  #screenInfo:has(#viewTools:not([hidden])) { grid-template-columns: 1fr 1.4fr }
+  #viewTools { grid-column: 1 / -1; grid-row: 2 }
+  #viewTools > * { flex: 1; min-height: 34px }
+  footer { min-height: 30px }
+  .toolbar button { font-size: .92rem; padding-inline: 5px }
+  .toolbar { justify-content: center }
+  .display .toolbar button { flex-basis: 30% }
+  .cursor { grid-template-columns: 25px 1.3fr 1fr 1fr }
+  .legend { gap: 7px }
+  .actions { grid-template-columns: 1fr 1fr }
+  #run, #stop { grid-column: 1 / -1 }
+}
