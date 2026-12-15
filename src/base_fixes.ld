@@ -1,0 +1,65 @@
+/* Individual slots, no shared literal pools or padding are installed. */
+SECTIONS {
+  .cap_save          0x400175b0 : { *(.cap_save) }
+  .long_time         0x4003091c : { *(.long_time) }
+  .measure_kv        0x40030e4c : { *(.measure_kv) }
+  .cursor_kv         0x40032908 : { *(.cursor_kv) }
+  .frame_copy        0x40034430 : { *(.frame_copy) }
+  .frame_clear       0x40034458 : { *(.frame_clear) }
+  .screen_index      0x4003488c : { *(.screen_index) }
+  .screen_guard      0x40034924 : { *(.screen_guard) }
+  .screen_open_error 0x40034940 : { *(.screen_open_error) }
+  .screen_drop       0x40034a0c : { *(.screen_drop) }
+  .screen_slot       0x40034ab4 : { *(.screen_slot) }
+  .bmp_preview       0x40034e94 : { *(.bmp_preview) }
+  .screen_read       0x40035188 : { *(.screen_read) }
+  .screen_tile       0x40035604 : { *(.screen_tile) }
+  .wave_write        0x400357a4 : { *(.wave_write) }
+  .wave_index        0x400358d8 : { *(.wave_index) }
+  .wave_guard        0x40035970 : { *(.wave_guard) }
+  .wave_open_error   0x4003598c : { *(.wave_open_error) }
+  .wave_drop         0x40035a58 : { *(.wave_drop) }
+  .wave_slot         0x40035b00 : { *(.wave_slot) }
+  .wave_tile         0x40036680 : { *(.wave_tile) }
+  .cap_init          0x40036ac0 : { *(.cap_init) }
+  .cap_index_start   0x40036b00 : { *(.cap_index_start) }
+  .cap_index         0x40036b20 : { *(.cap_index) }
+  .cap_index_count   0x40036bc0 : { *(.cap_index_count) }
+  .cap_data_error    0x40036bfc : { *(.cap_data_error) }
+  .cap_data_read     0x40036c40 : { *(.cap_data_read) }
+  .cap_index_write   0x40036c58 : { *(.cap_index_write) }
+  .cap_put_index     0x40036c74 : { *(.cap_put_index) }
+  .cap_data_write    0x40036d14 : { *(.cap_data_write) }
+  .cap_put_data      0x40036d30 : { *(.cap_put_data) }
+  .cap_read          0x40036ea4 : { *(.cap_read) }
+  .cap_drop          0x40036f74 : { *(.cap_drop) }
+  .cap_erase         0x40037020 : { *(.cap_erase) }
+  .cap_guard         0x4003709c : { *(.cap_guard) }
+  .auto_off          0x4004a230 : { *(.auto_off) }
+  .ramp_down         0x4004deb0 : { *(.ramp_down) }
+  .ramp_preview      0x4004df14 : { *(.ramp_preview) }
+  .staircase         0x4004dff0 : { *(.staircase) }
+  .read_entry        0x40059f7c : { *(.read_entry) }
+  .write_entry       0x4005a1d4 : { *(.write_entry) }
+  .bmp_header        0x4005c3f0 : { *(.bmp_header) }
+  .bmp_write         0x4005c5a8 : { *(.bmp_write) }
+  /DISCARD/ : { *(.comment) *(.ARM.attributes) *(.note*) }
+}
+ASSERT(SIZEOF(.cap_read) <= 208, "CAP read overflow")
+ASSERT(SIZEOF(.cap_drop) <= 168, "CAP index overflow")
+ASSERT(SIZEOF(.cap_erase) <= 116, "CAP erase overflow")
+ASSERT(SIZEOF(.cap_guard) <= 196, "CAP guard overflow")
+ASSERT(SIZEOF(.cap_index) <= 144, "CAP load overflow")
+ASSERT(SIZEOF(.cap_put_index) <= 148, "CAP save overflow")
+ASSERT(SIZEOF(.cap_put_data) <= 80, "CAP file overflow")
+ASSERT(SIZEOF(.staircase) <= 220, "Generator overflow")
+ASSERT(SIZEOF(.bmp_header) <= 364, "BMP header overflow")
+ASSERT(SIZEOF(.bmp_preview) <= 472, "BMP preview overflow")
+ASSERT(SIZEOF(.screen_index) <= 104, "Screenshot index overflow")
+ASSERT(SIZEOF(.screen_drop) <= 168, "File removal overflow")
+ASSERT(SIZEOF(.screen_slot) <= 196, "File allocation overflow")
+ASSERT(SIZEOF(.screen_read) <= 192, "Screenshot read overflow")
+ASSERT(SIZEOF(.wave_write) <= 60, "Waveform write overflow")
+ASSERT(SIZEOF(.wave_index) <= 104, "Waveform index overflow")
+ASSERT(SIZEOF(.wave_slot) <= 196, "Waveform slot overflow")
+ASSERT(SIZEOF(.bmp_write) <= 52, "BMP save overflow")
