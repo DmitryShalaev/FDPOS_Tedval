@@ -8,6 +8,8 @@
 *.bmp binary
 *.png binary
 *.iso binary
+testing/plus-t7/*.html text eol=lf
+testing/plus-t8/*.html text eol=lf
 src/plus/*.c text eol=lf
 src/plus/*.h text eol=lf
 src/plus/original-ui.txt text eol=lf
