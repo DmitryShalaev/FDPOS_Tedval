@@ -1,10 +1,5 @@
 #include "theme.h"
-#define VMODE R(unsigned, 0x430606dc)
-#define HOLD R(unsigned, 0x430606f0)
-#define AVG R(unsigned, 0x430606f8)
-#define VU(k, i) R(uint8_t, 0x43060700 + 128 * (k) + (i))
-#define VD(k, i) R(double, 0x43060700 + 128 * (k) + (i))
-#define FREQ(k) R(double, 0x43060808 + 8 * (k))
+#include "meter.h"
 #define TRIG(i) R(unsigned, 0x4305dcc0 + 4 * (i))
 #include "generator.inc"
 static int rfOff;
@@ -14,7 +9,7 @@ static int xwin = 647, ywin = 88, sel, grab, bx, by, refOn, writeError;
 static double ref[2];
 static unsigned lastMeter, resetTime;
 static int showReset;
-enum { AVG_COUNT = 120, READING_STATE = 121, LIMITS_VALID = 122 };
+static int lastRoll;
 static unsigned root(void)
 {
     return TW(24);
@@ -30,23 +25,22 @@ static void invalidateMeter(void)
         VU(i, READING_STATE) = 0;
         VU(i, LIMITS_VALID) = 0;
     }
-    lastMeter = FRAME - 1;
+    lastRoll = S(uint8_t, 0x28);
 }
 static void meterMode(int next)
 {
-    if (!VMODE) {
-        HOLD = AVG = 0;
+    if (!VMODE || !next) {
+        AVG = 0;
         refOn = 0;
+        invalidateMeter();
+        /* Wait for a complete Roll screen. Preserve the last frame and
+           MIN/MAX epoch when switching between the two meter layouts. */
+        lastMeter = FRAME - !lastRoll;
     }
     showReset = 0;
     VMODE = next;
     grab = 0;
     HOLD = 0;
-    invalidateMeter();
-    if (!next) {
-        refOn = 0;
-        AVG = 0;
-    }
     dirty();
 }
 static void resetLimits(void)
@@ -68,14 +62,17 @@ static void getValues(void)
 {
     if (HOLD)
         return;
-    if (lastMeter == FRAME && !S(uint8_t, 0x28))
+    if (lastRoll != S(uint8_t, 0x28))
+        invalidateMeter();
+    if (lastMeter == FRAME)
         return;
     lastMeter = FRAME;
-    for (int k = 0; k < 2; k++) {
-        ((void (*)(int))0x4305f871)(k);
+    if (lastRoll) {
+        rollValues();
+        return;
     }
-    if (VMODE == 1 && S(uint8_t, 0x28))
-        ((void (*)(int))0x4305d538)(1);
+    for (int k = 0; k < 2; k++)
+        ((void (*)(int))0x4305f871)(k);
 }
 static void vformat(int k, int i, char *buf)
 {
@@ -121,12 +118,15 @@ static void window(void)
     fill(x, y, 288, 163, PANEL);
     fill(x, y, 288, 3, CH(sel));
     key(x + 8, y + 9, 76, 32, sel ? "CH2" : "CH1", 0);
-    mid(x + 84, y + 9, 148, 32, CH(sel), T("Voltmeter", "Вольтметр"), 0);
+    /* REL and AVG survive a switch from the full meter to the window. */
+    const char *title = AVG ? T("Voltmeter AVG 4", "Вольтметр AVG 4") : T("Voltmeter", "Вольтметр");
+    mid(x + 84, y + 9, 148, 32, CH(sel), title, 0);
     key(x + 240, y + 9, 40, 32, "X", 0);
     for (int j = 0; j < 3; j++) {
         int row = y + 47 + 37 * j;
-        fill(x + 8, row, 272, 34, 0x111111);
-        lineText(x + 17, row + 10, INACTIVE, j == 0 ? "DC" : j == 1 ? "AC RMS" : "F");
+        fill(x + 8, row, 272, 1, KEY);
+        const char *label = j == 0 ? (refOn ? "DC REL" : "DC") : j == 1 ? "AC RMS" : "F";
+        lineText(x + 17, row + 10, INACTIVE, label);
         vformat(sel, j == 0 ? 0 : j == 1 ? 2 : 6, buf);
         mid(x + 92, row, 186, 34, CH(sel), buf, 1);
     }
@@ -135,23 +135,29 @@ static void fullMeter(void)
 {
     static const char *names[] = {"DC", "AC RMS", "AC+DC RMS", "Vpp", "DC MIN", "DC MAX", "F"};
     static const unsigned ix[] = {0, 2, 1, 3, 4, 5, 6};
-    fill(0, 0, 1022, 600, 0);
-    fill(3, 0, 1016, 45, PANEL);
-    lineText(21, 15, FG, T("Voltmeter", "Вольтметр"));
-    mid(360, 0, 270, 45, HOLD ? WARN : OKAY, HOLD ? "HOLD" : S(uint8_t, 0x3c) ? "STOP" : "RUN", 0);
+    /* A single opaque background and thin stock separators. Avoid clearing
+       the LCD, both panels and all fourteen rows on top of each other. */
+    fill(0, 0, 1022, 600, PANEL);
+    fill(0, 45, 1022, 4, 0);
+    fill(509, 49, 4, 491, 0);
+    fill(0, 540, 1022, 4, 0);
+    RGB(FG);
+    ((void (*)(int, int, unsigned, int, int, int))0x4002f0e8)(21, 12, 0x40089ec8, 2, 2, 0);
+    lineText(66, 15, FG, T("Voltmeter", "Вольтметр"));
+    int stop = S(uint8_t, 0x3c);
+    mid(376, 0, 270, 45, HOLD || stop ? WARN : OKAY, HOLD ? "HOLD" : stop ? "STOP" : "RUN", 0);
     lineText(838, 15, INACTIVE, AVG ? "AVG 4" : "FAST");
     if (refOn)
         lineText(934, 15, PICK, "REL");
     for (int k = 0; k < 2; k++) {
         int x = 3 + k * 510;
-        fill(x, 49, 506, 488, PANEL);
         fill(x, 49, 506, 3, CH(k));
         lineText(x + 20, 67, CH(k), k ? "CH2" : "CH1");
         mid(x + 300, 55, 190, 37, INACTIVE, S(uint8_t, k ? 0x103 : 0x3f) ? "AC" : "DC", 0);
         for (int j = 0; j < 7; j++) {
             int y = 96 + 62 * j;
             char buf[32];
-            fill(x + 14, y, 478, 58, 0x111111);
+            fill(x + 14, y, 478, 1, KEY);
             lineText(x + 29, y + 21, INACTIVE, names[j]);
             vformat(k, ix[j], buf);
             mid(x + 165, y, 315, 58, CH(k), buf, 1);
@@ -171,12 +177,17 @@ static void fullMeter(void)
             (i == 1 && HOLD) || (i == 2 && AVG) || (i == 3 && refOn) || (i == 4 && showReset));
     }
 }
+static int tapped(int x, int y, int l, int t, int w, int h)
+{
+    return hit(x, y, l, t, w, h) && hit(PX(8), PX(10), l, t, w, h);
+}
 static int meterTouch(int x, int y, int event)
 {
     if (!VMODE)
         return 0;
     if (VMODE == 2) {
-        if (event == 2 && y >= 544 && y < 593 && x >= 3 && x < 1019 && (x - 3) % 170 < 166) {
+        if (event == 2 && y >= 544 && y < 593 && x >= 3 && x < 1019 && (x - 3) % 170 < 166 &&
+            hit(PX(8), PX(10), 3 + (x - 3) / 170 * 170, 544, 166, 49)) {
             switch ((x - 3) / 170) {
             case 0:
                 meterMode(1);
@@ -191,6 +202,8 @@ static int meterTouch(int x, int y, int event)
                 break;
             case 3:
                 if (!refOn) {
+                    if (VU(0, READING_STATE) != 1 && VU(1, READING_STATE) != 1)
+                        break;
                     for (int k = 0; k < 2; k++)
                         ref[k] = VU(k, READING_STATE) == 1 ? VD(k, 32) : 0;
                 }
@@ -206,6 +219,8 @@ static int meterTouch(int x, int y, int event)
         }
         return 1;
     }
+    if (event == 1)
+        grab = 0;
     if (event == 1 && hit(x, y, xwin, ywin, 288, 163)) {
         grab = 1;
         bx = x - xwin;
@@ -214,20 +229,29 @@ static int meterTouch(int x, int y, int event)
     if (!grab)
         return 0;
     if (event == 2) {
-        if (grab == 1) {
-            if (bx >= 240 && by < 44)
+        if (grab == 1 && x != 0 && absval(PX(8) - x) + absval(PX(10) - y) <= 6) {
+            if (tapped(x, y, xwin + 240, ywin + 9, 40, 32))
                 meterMode(0);
-            else if (bx < 90 && by < 44)
+            else if (tapped(x, y, xwin + 8, ywin + 9, 76, 32))
                 sel ^= 1;
-            else if (by >= 44)
+            else if (tapped(x, y, xwin + 8, ywin + 47, 272, 108))
                 meterMode(2);
         }
         grab = 0;
-    } else if (TW(13) && (grab == 2 || absval(x - xwin - bx) + absval(y - ywin - by) > 6)) {
-        grab = 2;
-        xwin = clamp(x - bx, 4, 657);
-        ywin = clamp(y - by, 48, 380);
-        dirty();
+    } else if (TW(13)) {
+        /* GT911 keeps the original press in +4/+6 until release.
+           Only +0/+2 track the finger (or the USB pointer). */
+        int nx = PX(0) - bx, ny = PX(2) - by;
+        if (grab == 2 || absval(nx - xwin) + absval(ny - ywin) > 6) {
+            grab = 2;
+            nx = clamp(nx, 4, 657);
+            ny = clamp(ny, 48, 380);
+            if (nx != xwin || ny != ywin) {
+                xwin = nx;
+                ywin = ny;
+                dirty();
+            }
+        }
     }
     return 1;
 }
@@ -281,20 +305,23 @@ static void triPanel(void)
 static void triTouch(int x, int y)
 {
     unsigned old = TRIG(0);
-    for (unsigned i = 0; i < 5; i++)
-        if (hit(x, y, 184, 124 + i * 47, 292, 37))
-            TRIG(0) = i;
-    if (old && old <= 3) {
-        if (hit(x, y, 184, 373, 60, 40) || hit(x, y, 416, 373, 60, 40))
-            ((void (*)(unsigned))0x4305b018)(x > 330);
-        if (old < 3 && hit(x, y, 184, 426, 292, 36)) {
-            unsigned div = x >= 330;
-            if (div != (TRIG(7) == 4)) {
-                uint64_t ns = ((uint64_t (*)(unsigned, unsigned))0x4305c28c)(TRIG(1), TRIG(7));
-                ((void (*)(uint64_t, unsigned, int))0x4305c0cc)(ns, div, 0);
-            }
-        }
-    }
+    if (hit(x, y, 184, 124, 292, 5 * 47) && (y - 124) % 47 < 37) {
+        unsigned mode = (y - 124) / 47;
+        if (old == mode || !hit(PX(8), PX(10), 184, 124 + mode * 47, 292, 37))
+            return;
+        TRIG(0) = mode;
+    } else if (old && old <= 3 &&
+               tapped(x, y, x > 330 ? 416 : 184, 373, 60, 40)) {
+        ((void (*)(unsigned))0x4305b018)(x > 330);
+    } else if (old && old < 3 &&
+               tapped(x, y, x >= 332 ? 332 : 184, 426, 144, 36)) {
+        unsigned div = x >= 332;
+        if (div == (TRIG(7) == 4))
+            return;
+        uint64_t ns = ((uint64_t (*)(unsigned, unsigned))0x4305c28c)(TRIG(1), TRIG(7));
+        ((void (*)(uint64_t, unsigned, int))0x4305c0cc)(ns, div, 0);
+    } else
+        return;
     TRIG(5) = 0;
     TRIG(6) = ~0u;
     S(uint64_t, 0x570) = 0;
@@ -343,7 +370,7 @@ static void saveChoice(int enable)
     captureSetup(&v);
     v.check = setupCRC(&v);
     unsigned slot = v.seq & 1;
-    writeError = !(setupDisk(slot, &v, 1) && setupDisk(slot, &check, 0) && validSetup(&check) &&
+    writeError = !(validSetup(&v) && setupDisk(slot, &v, 1) && setupDisk(slot, &check, 0) && validSetup(&check) &&
                    check.check == v.check);
     if (!writeError) {
         lastSetup = v;
@@ -369,9 +396,11 @@ static void controls(void)
         lineText(410, 274, WARN, T("Save failed", "Ошибка сохранения"));
     else
         lineText(410, 274, INACTIVE,
-                 resumeOn ? T("GEN output off at startup", "При старте выход GEN выключен")
-                          : T("Use power-on configuration", "Загрузка по конфигурации"));
+                 T("GEN at startup: 0 V", "При старте GEN 0 В"));
 }
+/* Math moves the first Measure hit row up to y=95. Keep the whole
+   Voltmeter tile inside the remaining header in both layouts. */
+#define METER_TOP (R(uint8_t, 0x4001d314) ? 55 : 59)
 static unsigned panelTouch(void)
 {
     int x = PX(4), y = PX(6), ev = TW(12);
@@ -381,23 +410,25 @@ static unsigned panelTouch(void)
         return 1;
     if (root() == 5 && meterTouch(x, y, ev))
         return 1;
-    if (root() == 11 && hit(x, y, 540, 59, 197, 40)) {
-        if (ev == 2) {
+    int tap = ev == 2 && absval(PX(8) - x) <= 18 && absval(PX(10) - y) <= 18;
+    if (root() == 11 && hit(x, y, 540, METER_TOP, 197, 40)) {
+        if (tap && hit(PX(8), PX(10), 540, METER_TOP, 197, 40)) {
             closePanel();
             meterMode(1);
         }
         return 1;
     }
     if (root() == 17 && hit(x, y, 164, 49, 332, 502)) {
-        if (ev == 2)
+        if (tap)
             triTouch(x, y);
         return 1;
     }
     if (root() == 6 && hit(x, y, 390, 49, 342, 260)) {
-        if (ev == 2) {
-            if (hit(x, y, 410, 104, 302, 32))
+        if (tap) {
+            int left = x >= 563 ? 563 : 410;
+            if (tapped(x, y, left, 104, 149, 32))
                 saveChoice(x >= 563);
-            else if (hit(x, y, 410, 204, 302, 32))
+            else if (tapped(x, y, left, 204, 149, 32))
                 rfOff = x < 563;
         }
         return 1;
@@ -412,7 +443,9 @@ static void beforeFrame(void)
         return;
     if (VMODE == 2 && root() != 5)
         meterMode(0);
-    if (VMODE || R(unsigned, 0x4305dc94))
+    /* Full-record autorange forces timebase 32. Roll uses the factory
+       statistics at the user's actual timebase instead. */
+    if ((VMODE == 2 && !S(uint8_t, 0x28)) || R(unsigned, 0x4305dc94))
         PROC(0x4305d240)();
     else if (TRIG(0))
         PROC(0x4305b5e0)();
@@ -422,12 +455,24 @@ static void renderFrame(void)
     if (!scene())
         return;
     unsigned old = R(unsigned, 0x40095498), face = R(unsigned, 0x42e68c74);
-    unsigned gap = R(uint16_t, 0x42e68be2), ink = R(unsigned, 0x42e68664);
+    unsigned layout = R(unsigned, 0x42e68be0), metrics = R(unsigned, 0x42e68be4);
+    unsigned ink = R(unsigned, 0x42e68664);
+    TW(48) = 0; /* Left origin for all panels, even after centered stock text. */
     R(unsigned, 0x40095498) = 0x41bfbf68;
     if (!loaded && root() == 5) {
         load();
         if (live.source)
             apply();
+    }
+    unsigned hz = PC->frequency();
+    if (hz) {
+        char text[24];
+        append(text, numstr(text, hz, 0, 0), " Hz");
+        fill(267, 49, 472, 39, PANEL);
+        lineText(278, 60, PICK, T("PC Bode", "ПК АЧХ"));
+        lineText(369, 60, FG, text);
+        lineText(522, 60, WARN, T("Touch to stop", "Касание для остановки"));
+        goto restore;
     }
     resumePoll(0);
     int id = root();
@@ -445,7 +490,7 @@ static void renderFrame(void)
     if (id == 6)
         controls();
     if (id == 11)
-        key(540, 59, 197, 40, T("Voltmeter", "Вольтметр"), 0);
+        key(540, METER_TOP, 197, 40, T("Voltmeter", "Вольтметр"), 0);
     if (id == 17)
         triPanel();
     if (id == 5 && VMODE && !page) {
@@ -456,9 +501,18 @@ static void renderFrame(void)
             window();
     }
     genPaint();
+    /* The grid, System, Functions through GEN and the right-hand scroll
+       strip leave the GEN footer visible. Keep full-screen views untouched. */
+    if (!gen_enabled && !page && VMODE != 2 &&
+        (id == 5 || id == 6 || (id >= 10 && id <= 19))) {
+        fill(670, 575, 130, 25, PANEL);
+        lineText(677, 580, INACTIVE, T("0 V", "0 В"));
+    }
+restore:
     R(unsigned, 0x40095498) = old;
     FACE(face);
-    GAP(gap);
+    R(unsigned, 0x42e68be0) = layout;
+    R(unsigned, 0x42e68be4) = metrics;
     RGB(ink);
 }
 static unsigned validate(unsigned a, unsigned b, unsigned c)
@@ -479,8 +533,14 @@ static void power(void)
 {
     resumePoll(1);
 }
+static int scopeAvailable(void)
+{
+    /* The GEN wizard temporarily hides the stock menu during calibration. */
+    return scene() && root() == 5 && !TW(31) && !TW(23) && !page && !armed &&
+           !VMODE && !R(unsigned, 0x4305dc94) && !S(uint8_t, 0x665);
+}
 __attribute__((used, section(".api")))
-const Interface api = {panelTouch, beforeFrame, renderFrame, corrected, power, validate};
+const Interface api = {panelTouch, beforeFrame, renderFrame, corrected, power, validate, scopeAvailable};
 
 void *memset(void *dst, int c, unsigned n)
 {

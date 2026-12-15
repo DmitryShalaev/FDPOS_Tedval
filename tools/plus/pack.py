@@ -5,9 +5,9 @@ import struct
 
 from plus.paths import DONOR, UI_INDEX
 
-PLUS_SHA = "b77f5fc0922666072b86326b26d8b477b9dbe12c293ebdfb0665f7b78e2d9e82"
+PLUS_SHA = "f21ecb09231d5dcab545aed9b212d7248a8ee7cd1d73138b70fae59cc54a7de9"
 SHA = "3a72a6f4633c13ab66fdba9527701fa61d072678b50d4a5cb2552483dee43839"
-T3_SHA = "863feaeabd253608b2a4d65f1a7625c962ff345ce550b94bd4da07928e2a2cba"
+BODE_SHA = "3629a2f766c9d8503839fd3e1d3334bd16e037532e9e743aa0e56f4b2009680d"
 
 R41_SHA = "5da10006faff256e5aca087fe26a70b0b5beb23d31b15aa82c9f86e7d272fe8f"
 INDEX_SHA = "2d089923f57e3b4b06d651c7fc05d520939f6466410ff4c77e2e032cc1eb2b58"
@@ -15,12 +15,13 @@ TABLE = 0x47800
 END = 0x48E84
 START = 0x51020
 SLOTS = {
-    ".pages": (0x4597C, TABLE),
-    ".rows": (0x37ED4, 0x381D0),
+    ".pages": (0x4597C, 0x46680),
+    ".rows": (0x37ED4, 0x381CC),
     ".cursor": (0x381E8, 0x3836C),
     ".scale": (0x38788, 0x38958),
     ".point": (0x3963C, 0x398DC),
     ".dft": (0x39918, 0x39C00),
+    ".lookup": (0x3A130, 0x3A1A8),
 }
 
 
@@ -150,7 +151,7 @@ def strings(src, donor):
     return packed.ljust(END - TABLE - len(pages), b"\0") + pages
 
 
-def build(src, elf, verbose=True, donor=None):
+def build_bode(src, elf, donor, verbose=False):
     require(sha(src) == SHA and len(src) == 948310, "This is not the supported v0.2.7 ISO")
     require(src[-36:] == footer(src), "Invalid input footer")
     buf = bytearray(src)
@@ -184,11 +185,9 @@ def build(src, elf, verbose=True, donor=None):
         word(a, 0xE51FF004)
         word(a + 4, 0x40000001 + symbols[sym])
 
-    def branch(a, t):
-        word(a, 0xEA000000 | (((t - a - 8) >> 2) & 0xFFFFFF))
+    def branch(a, t, cond=0xE):
+        word(a, cond << 28 | 0x0A000000 | (((t - a - 8) >> 2) & 0xFFFFFF))
 
-    if donor is None:
-        donor = DONOR.read_bytes()
     write(TABLE, strings(src, donor))
     jump(0x45974, "init_text")
     # Isolated Bode hooks. Keep existing press/release and drag handling.
@@ -216,6 +215,33 @@ def build(src, elf, verbose=True, donor=None):
     call(0x38690, "angle")
     call(0x392E0, "line")
     call(0x39354, "line")
+
+    # Factory Bode calibration. Bypass correction during training instead of
+    # resetting the live coefficient table. On a lost input, exit before
+    # the copy and save. Both loops used <= count (an extra 0 Hz capture).
+    branch(0x39F1C, 0x39F40)
+    word(0x39F70, 0xE1A00009)  # MOV r0,r9 (sample index)
+    call(0x39F74, "cal_point")
+    word(0x39F78, 0xE3500000)  # CMP r0,#0
+    branch(0x39F7C, 0x3A024, 0x0)  # BEQ: restore UI, no save
+    word(0x39F80, 0xE2899001)  # ADD r9,r9,#1
+    branch(0x39F84, 0x39FB8)
+    branch(0x39FC0, 0x39F64, 0x8)  # BHI: count > index
+    branch(0x3A004, 0x39FD4, 0x8)
+    # r0 already points at the stock calibration table.
+    word(0x3A124, 0xE59D1008)  # LDR r1,[sp,#8] (requested Hz)
+    call(0x3A128, "lookup")
+    branch(0x3A12C, 0x3A1A8)
+    jump(0x3A300, "sweep")
+
+    # The 100% branch used to draw the preceding text. Format the last
+    # step in the same eight-byte stack buffer as steps 0..99.
+    branch(0x3A42C, 0x3A4D0, 0xA)  # BGE
+    word(0x3A4D0, 0xE59F0008)  # LDR r0,[pc,#8]
+    word(0x3A4D4, 0xE58D0000)  # STR r0,[sp]
+    word(0x3A4D8, 0xE5CD7004)  # STRB r7,[sp,#4] (NUL)
+    branch(0x3A4DC, 0x3A460)
+    write(0x3A4E0, b"100%")
     # VCVTR.U32.F64 s0,d0 instead of truncation. Firmware FPSCR is round-to-nearest.
     # This preserves integer endpoints even when pow(10,log10(50)) is just below 50.
     require(
@@ -223,28 +249,37 @@ def build(src, elf, verbose=True, donor=None):
     )
     word(0x3A4C0, 0xEEBC0B40)
     call(0x3A4C8, "take")
-    # Keep both signal-level comparisons. Skip the original unguarded
-    # CH2/CH1 and log10; measure() writes the checked linear and dB values.
-    word(0x3A4E4, 0xE320F000)
-    word(0x3A500, 0xEA000004)  # B 0x4003a518
+    # measure() checks both levels on all three captures. A failed sweep
+    # draws no curve; don't write 0 dB/0 degrees via repeated log10(1).
+    branch(0x3A4CC, 0x3A518)
     call(0x3A51C, "measure")
+    branch(0x3A538, 0x3A598)
     tag = b"FDPOS_Tedval_v0.2.7"
     require(buf.count(tag) == 1, "Unknown version string")
-    write(buf.index(tag) - START, b"FDPOS_0.2.7_Bode_T3")
+    write(buf.index(tag) - START, b"FDPOS_0.2.7_Bode_T6")
     buf[-36:] = footer(buf)
     require(
-        buf[START + 0x39C00 : START + 0x3A4C0] == src[START + 0x39C00 : START + 0x3A4C0],
-        "Calibration changed",
+        buf[START + 0x39C00 : START + 0x39F1C] == src[START + 0x39C00 : START + 0x39F1C]
+        and buf[START + 0x3A008 : START + 0x3A124] == src[START + 0x3A008 : START + 0x3A124]
+        and buf[START + 0x3A1A8 : START + 0x3A300] == src[START + 0x3A1A8 : START + 0x3A300],
+        "Unexpected calibration, save or acquisition change",
     )
-    require(sha(buf) == T3_SHA, "T3 did not reproduce")
+    require(sha(buf) == BODE_SHA, f"Unexpected intermediate Bode digest {sha(buf)}")
+    if verbose:
+        for a, z in sorted(edits):
+            print(f"0x{a + 0x40000000:08x}  {z - a:4} bytes")
+    return buf
+
+
+def build(src, elf, verbose=True, donor=None):
     from plus.extend import augment
 
-    require(SLOTS[".pages"][0] + len(sections[".pages"]) <= 0x46680, "Bode crossed gate")
+    if donor is None:
+        donor = DONOR.read_bytes()
+    buf = build_bode(src, elf, donor, verbose)
     augment(buf, donor, verbose)
     require(len(buf) == len(src) and buf[:0x23000] == src[:0x23000], "Container bounds")
     buf[-36:] = footer(buf)
     if verbose:
         print("SHA256", sha(buf))
-        for a, z in sorted(edits):
-            print(f"0x{a + 0x40000000:08x}  {z - a:4} bytes")
     return bytes(buf)

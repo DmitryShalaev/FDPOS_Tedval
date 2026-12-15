@@ -25,7 +25,9 @@ function address(name) {
 }
 const { modName } = JSON.parse(read("firmware.json"));
 const buf = new ArrayBuffer(64 * 1024 * 1024);
-new Uint8Array(buf).set(read("build/math/" + modName + ".iso").subarray(0x51020, 0xe6800));
+const plus = process.argv.includes("--plus");
+const iso = plus ? "build/plus/DPOS350P_Plus_T8.iso" : "build/math/" + modName + ".iso";
+new Uint8Array(buf).set(read(iso).subarray(0x51020, 0xe6800));
 const ram = 0x40000000, sys = 0x40544e68, output = 0x43200000;
 const mem = new DataView(buf), cpu = new decoder.DisplayCPU(mem, new Map());
 const set = (off, value, size = 4) => cpu.write(sys + off, value, size);
@@ -183,6 +185,15 @@ const ramp = measure();
 assert.deepEqual(ramp.slice(0,3),[-3057,-6943,-5000]);
 close(ramp[3],Math.sqrt(5000**2+(10000*199/512)**2/12),1,"sub-sample RMS");
 assert.deepEqual(ramp.slice(6),empty.slice(6));
+if (plus) {
+    // Same ramp with exactly one sample center inside the magnified view.
+    wide(0x570,0);
+    const centered = measure();
+    assert.deepEqual(centered.slice(0,3),[-8047,-11934,-9990]);
+    assert.equal(centered[5],3887);
+    assert.deepEqual(centered.slice(6),empty.slice(6));
+    console.log("PASS T8 magnified Math interpolation across one sample.");
+}
 wide(0x570,0);set(0x3c,0,1);wide(0x530,1e9);
 
 // A 201000-word record with both probes at maximum gain would overflow

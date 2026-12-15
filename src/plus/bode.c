@@ -100,6 +100,58 @@ __attribute__((noinline, section(".degrees"))) static double degrees(Vector z)
         a = 180 - a;
     return z.y < 0 ? -a : a;
 }
+/* The factory builds an evenly spaced frequency table at 0x40037b48.
+   The fourth word is a count, not the last index. Select the nearer
+   calibration record, with ties going to the upper frequency. During
+   calibration, bypass correction without erasing the previous table. */
+__attribute__((noinline, used, section(".lookup"))) void lookup(const U *table, U f)
+{
+    double gain = 1, delay = 0;
+    U step = table[2];
+    if (!X(0xad18) && step && f >= table[0] && f <= table[1]) {
+        U i = (f - table[0] + step / 2) / step;
+        if (i < table[3] && i < 300) {
+            gain = AT(double, (U)table + 0x4c0 + 8 * i);
+            delay = AT(double, (U)table + 0xe20 + 8 * i);
+            if (!(gain > 0))
+                gain = -1; /* invalid coefficient: reject the point, avoid division by zero */
+        }
+    }
+    D(0xad08) = gain;
+    D(0xad10) = delay;
+}
+
+/* A single lost input used to save an infinite or zero correction, even
+   when the rest of the calibration looked good. Only the complete sweep
+   may reach the stock copy and save routines. Keep its delay convention. */
+__attribute__((noinline, used, section(".calpoint"))) U cal_point(U i)
+{
+    double a = D(0xacf8), b = D(0xad00);
+    X(0xad19) = a > 5000;
+    X(0xad1a) = b > 5000;
+    if (!(a > 5000 && b > 5000)) {
+        X(0x47) = 0;
+        return 0;
+    }
+    RATIO(i) = b / a;
+    ((void (*)(U))0x40039c08u)(i);
+    return 1;
+}
+
+/* Validate the inclusive loop bounds before the original sweep divides by
+   the step count or issues a generator request. */
+__attribute__((noinline, used, section(".take"))) void sweep(void)
+{
+    if (TOUCH(0x17))
+        return;
+    U lo = W(0x54), hi = W(0x58), n = W(0x5c);
+    if (!n || n > 500 || lo < 10 || lo > hi || hi > 50000000) {
+        X(0x47) = 0;
+        return;
+    }
+    CALL0(0x4003a314u);
+}
+
 /* In Bode, timebase 33 (50 ms/div) would reach the slow dispatcher.
    Its window filter rejects the analyzer, returning stale A/B results.
    Keep the selected period and generator frequency, use full records for
@@ -132,6 +184,11 @@ __attribute__((noinline, used, section(".measure"))) void measure(U i)
         if (!X(0x47))
             return;
         double a = D(0xacf8), b = D(0xad00);
+        /* Count a recovered signal on either repeat as well. */
+        if (a > 5000)
+            X(0xad19) = 1;
+        if (b > 5000)
+            X(0xad1a) = 1;
         if (a > 0 && b > 0) {
             double r = b / a;
             if (r > 1e-10 && r < 1e10) {
@@ -165,12 +222,15 @@ __attribute__((noinline, used, section(".measure"))) void measure(U i)
     PH(i) = (I)v;
 }
 
-/* The factory clears the arrays to 0 dB/0 degrees on a failed sweep.
-   Keep its input warning visible, without plotting a fictitious response. */
+/* Keep the factory input warning visible on a failed sweep, without
+   plotting a fictitious response or stale values from an aborted run. */
+__attribute__((noinline, section(".value"))) static U samples(void)
+{
+    U n = W(0x5c);
+    return n && n <= 500 && X(0x47) && X(0xad19) && X(0xad1a) ? n + 1 : 0;
+}
 __attribute__((noinline, section(".value"))) static double val(U ph, U i)
 {
-    if (!X(0xad19) || !X(0xad1a))
-        return MISSING;
     return ph ? PH(i) : DB(i);
 }
 static inline U row(U ph, U i)
@@ -178,9 +238,11 @@ static inline U row(U ph, U i)
     return (ph ? 0x9cc0 : 0x8d20) + 2 * i;
 }
 /* Position is x/width on the same log axis as the cursor. */
-__attribute__((noinline, section(".interpolate"))) static double interp(U ph, U x)
+__attribute__((noinline, section(".interpolate"))) static double interp(U ph, U x, U count, U w)
 {
-    U w = H16(4), p = x * W(0x5c), i = p / w, t = p % w;
+    if (!count)
+        return MISSING;
+    U p = x * (count - 1), i = p / w, t = p % w;
     double u = val(ph, i);
     if (!t)
         return u;
@@ -189,13 +251,14 @@ __attribute__((noinline, section(".interpolate"))) static double interp(U ph, U 
 }
 __attribute__((noinline, used, section(".plot"))) void plot(void)
 {
-    U n = W(0x5c), w = H16(4), h = H16(6);
+    U w = H16(4), h = H16(6);
     if (TOUCH(0x17))
         return;
-    if (!X(0x45) && X(0x47) && n && n < 2000 && w <= 2000 && h > 8) {
+    if (!X(0x45) && w <= 2000 && h > 8) {
+        U count = samples();
         for (U ph = 0; ph < 2; ph++) {
             double lo = 1000, hi = -1000;
-            for (U i = 0; i <= n; i++) {
+            for (U i = 0; i < count; i++) {
                 double v = val(ph, i);
                 if (v == MISSING)
                     continue;
@@ -208,12 +271,12 @@ __attribute__((noinline, used, section(".plot"))) void plot(void)
             double minspan = h / (ph ? 3.0 : 25.0);
             if (span < minspan)
                 span = minspan;
-            double top = mid + span * 0.5;
+            double top = mid + span * 0.5, scale = h / span;
             D(16 + 16 * ph) = top;
             D(24 + 16 * ph) = top - span;
             for (U x = 0; x < w; x++) {
-                double v = interp(ph, x);
-                H16(row(ph, x)) = v == MISSING ? 0 : (H)((top - v) * h / span + 0.5);
+                double v = interp(ph, x, count, w);
+                H16(row(ph, x)) = v == MISSING ? 0 : (H)((top - v) * scale + 0.5);
             }
         }
     }
@@ -222,8 +285,9 @@ __attribute__((noinline, used, section(".plot"))) void plot(void)
 __attribute__((noinline, used, section(".cursors"))) void cursors(void)
 {
     U w = H16(4);
-    if (TOUCH(0x17) || !w || W(0x5c) >= 2000)
+    if (TOUCH(0x17) || !X(0xac60) || !w)
         return;
+    U count = samples();
     for (U k = 0; k < 3; k++) {
         U out = 0xac70 + k * 24;
         for (U j = 0; j < 2; j++) {
@@ -231,7 +295,7 @@ __attribute__((noinline, used, section(".cursors"))) void cursors(void)
             if (x > w)
                 x = w;
             D(out + 8 * j) =
-                k ? interp(k - 1, x)
+                k ? interp(k - 1, x, count, w)
                   : ((double (*)(double, double))0x4005d4a5u)(10.0, D(0x8d08) + D(0x8d18) * x / w);
         }
         double a = D(out), b = D(out + 8);
@@ -240,7 +304,7 @@ __attribute__((noinline, used, section(".cursors"))) void cursors(void)
 }
 __attribute__((noinline, used, section(".drawline"))) void line(U x, U y0, U y1)
 {
-    if (y0 > H16(2))
+    if (X(0x47) && y0 > H16(2))
         ((void (*)(U, U, U))0x4002ebc8u)(x, y0, y1);
 }
 
@@ -273,17 +337,17 @@ __attribute__((noinline, used, section(".readouts"))) void readouts(void)
         TEXT(x, y, "= ");
         x += WIDTH;
         double f = D(o), g = D(o + 24), p = D(o + 48);
-        U (*freq)(U, U, U, double) = (void *)0x40038e40u;
-        freq(x, y, 0, f);
-        x += freq(x, y, 1, f) + 20;
+        /* Fixed columns match the other overlays, including missing values.
+           Avoid formatting each frequency a second time to obtain its width. */
+        NUM(0x40038e40u, x, y, 0, f);
+        x = H16(0) + 154;
         INK(0xff8800);
         if (g == MISSING)
             TEXT(x, y, "--");
         else
             NUM(0x40038dacu, x, y, j != 2, g);
-        x += WIDTH + 60;
         INK(0x88ff);
-        angle(x, y, j != 2, p);
+        angle(x + 94, y, j != 2, p);
     }
 }
 #include "pages.inc"

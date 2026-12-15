@@ -19,7 +19,8 @@ async function render(browser, iso, mathSymbol) {
     await page.waitForFunction(() => ready && !operation && lastFrame);
     await page.locator("#iso").setInputFiles(iso);
     const crc = crc32(await fs.readFile(iso)).toString(16).padStart(8, "0").toUpperCase();
-    await page.waitForFunction(v => !operation && lastFrame?.isoCRC === v, crc);
+    await page.waitForFunction(v => notice.error || (!operation && lastFrame?.isoCRC === v), crc);
+    assert.ok(!(await page.evaluate(() => notice.error)), await page.locator("#status").textContent());
     return await page.workers()[0].evaluate(symbol => {
       const c = panel.cpu;
       const frame = new Uint16Array(c.m.buffer, SCENE - RAM, W * H);
@@ -119,7 +120,8 @@ async function run() {
     args:["--disable-background-networking","--disable-sync","--no-first-run"]});
   try {
     const {cases:expected} = await render(browser, path.join(root, "build/stock/DPOS350P.iso"), 0);
-    const {cases:actual,crowdedCases} = await render(browser, path.join(root, "build/math", modName+".iso"), Number(symbol[1]));
+    const iso = process.argv.includes("--plus") ? "build/plus/DPOS350P_Plus_T8.iso" : "build/math/"+modName+".iso";
+    const {cases:actual,crowdedCases} = await render(browser, path.join(root, iso), Number(symbol[1]));
     assert.equal(actual.length, expected.length);
     for (let i=0; i<actual.length; i++) {
       assert.deepEqual(actual[i], expected[i], "Factory cursor compatibility: "+actual[i].name);

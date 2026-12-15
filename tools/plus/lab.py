@@ -1,4 +1,4 @@
-"""Invoke T5 exports in Unicorn with a virtual flash, display and file slots."""
+"""Invoke T8 exports in Unicorn with a virtual flash, display and file slots."""
 
 import math
 
@@ -6,7 +6,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0
 
 from plus.armtest import BASE, DATA, GEN, SYS, TOUCH
-from plus.extend import DISK, END, EXT, GATE, loadpart
+from plus.extend import DISK, END, EXT, GATE, PC, loadpart
 from plus.paths import BUILD, OUT
 from plus.screen import FB, export, screen
 
@@ -102,7 +102,7 @@ class Rig:
                 cpu.reg_write(UC_ARM_REG_R0, v)
             cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
 
-        self.mem.hook_add(UC_HOOK_CODE, callback, begin=addr, end=addr)
+        return self.mem.hook_add(UC_HOOK_CODE, callback, begin=addr, end=addr)
 
     def service(self, f, a, b, c, d):
         self.events.append(f)
@@ -148,15 +148,17 @@ class Rig:
         return self.mem.reg_read(UC_ARM_REG_R0)
 
     def event(self, x, y, n, x0=None, y0=None):
+        # Match gt911_poll: current coordinates go to +0/+2, the press
+        # stays at +4/+6, and the final coordinates latch at +8/+10.
         self.w(
             TOUCH,
             "6hBB",
-            x,
-            y,
-            x,
-            y,
+            x if n != 2 else 0,
+            y if n != 2 else 0,
             x if x0 is None else x0,
             y if y0 is None else y0,
+            x,
+            y,
             n,
             int(n == 1 or n == 0),
         )
@@ -174,7 +176,7 @@ class Rig:
         return self.tap(x - 5, y + 45)
 
     def screen(self, name):
-        self.mem.mem_write(FB, bytes(self.mem.mem_read(VRAM, 1022 * 596 * 2)))
+        self.mem.mem_write(FB, bytes(self.mem.mem_read(VRAM, 1022 * 600 * 2)))
         export(self.m, BUILD / (name + ".png"))
 
     def display(self, name):
@@ -228,6 +230,11 @@ def demo():
     m.stub(0x419CC, acquire)
     m.run(0x3CDC0)
     m.display("scope")
+    # Exercise the native renderer with a simulated active PC sweep.
+    _, pc = loadpart("pc", PC)
+    preview = m.stub(pc["frequency"] & ~1, lambda *_: 30_000_000)
+    m.display("pc")
+    m.mem.hook_del(preview)
     for ident, name in [(6, "system"), (17, "trigger"), (11, "measure")]:
         m.scene(ident)
         m.run(0x3CDC0)

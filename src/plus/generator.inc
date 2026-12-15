@@ -13,11 +13,12 @@ typedef struct {
 static const Profile identity = {0, 1000000, 0, 1000000, 0};
 static Record current, referenceZero;
 static Profile live, trial;
-static int request, resetPending, badPoint, badTarget, badValue;
+static int request, resetPending, badTarget, badValue;
 static int loaded, page, step, ext, typed, negative, magnitude, issue, armed;
 /* 7 fitting points, at most 3 verification passes of 6 and 2 zero retries. */
 static int history[27], accepted, replaying, runMode;
 static int mismatch, reading1, reading2, validInputs;
+static int pairZero, ch2Readings[5];
 static int inputMode; /* 0 CH1, 1 CH2, 2 both */
 static const char *inputName(void)
 {
@@ -39,17 +40,6 @@ static int clamp(int v, int a, int b)
 static int absval(int x)
 {
     return x < 0 ? -x : x;
-}
-static unsigned crc(const void *p, unsigned size)
-{
-    const unsigned char *b = p;
-    unsigned h = ~0u;
-    while (size--) {
-        h ^= *b++;
-        for (int k = 0; k < 8; k++)
-            h = (h >> 1) ^ (0xedb88320u & -(h & 1));
-    }
-    return ~h;
 }
 static unsigned base(void)
 {
@@ -98,7 +88,11 @@ int verify_stock(float a, float b, float c)
         for (int j = 0; j < 3; j++) {
             ((void (*)(unsigned))0x40042cf0)(100);
             PROC(0x400419cc)();
-            int m = S(int32_t, 0x8f8) / 1000;
+            /* The native SysCal path reads a signed 64-bit microvolt value. */
+            int64_t uv = S(int64_t, 0x8f8);
+            if (uv != (int32_t)uv)
+                ok = 0;
+            int m = (int32_t)uv / 1000;
             int predicted = (int)(8300.0 * a + y * (double)b + c);
             if (absval(m - predicted) > tol)
                 ok = 0;
@@ -117,10 +111,11 @@ int verify_stock(float a, float b, float c)
         rejected = 0;
     return ok;
 }
-__attribute__((noinline, used)) static int disk(int slot, Record *r, int wr)
+__attribute__((noinline)) static int disk(int slot, void *r, unsigned size, int wr)
 {
     unsigned file[256], done = 0;
-    const char *name = slot >= 6   ? (slot == 6 ? "/T4Z120.CAL" : "/T4Z121.CAL")
+    const char *name = slot >= 8   ? (slot == 8 ? "/T4RUN0.CFG" : "/T4RUN1.CFG")
+                       : slot >= 6 ? (slot == 6 ? "/T4Z120.CAL" : "/T4Z121.CAL")
                        : slot >= 4 ? (slot == 4 ? "/T4ZCH20.CAL" : "/T4ZCH21.CAL")
                        : slot >= 2 ? (slot == 2 ? "/T4ZERO0.CAL" : "/T4ZERO1.CAL")
                        : slot      ? "/T4GEN1.CAL"
@@ -130,20 +125,35 @@ __attribute__((noinline, used)) static int disk(int slot, Record *r, int wr)
     int (*close)(void *) = (void *)0x4005a694;
     if (open(file, name, wr ? 10 : 1))
         return 0;
-    int e = io(file, r, sizeof *r, &done);
-    return close(file) == 0 && !e && done == sizeof *r;
+    int e = io(file, r, size, &done);
+    return close(file) == 0 && !e && done == size;
 }
-static int valid(Record *r)
+static int valid(const Record *r, int first)
 {
-    return r->p.source >= -5 && r->p.source <= 5 && r->magic == 0x31434750 &&
-           r->crc == crc(r, sizeof *r - 4);
+    const Profile *p = &r->p;
+    if (r->magic != 0x31434750 || r->crc != crc(r, sizeof *r - 4))
+        return 0;
+    /* A zero record shares the magic and source numbers of a GEN profile,
+       but dcGain is an input range in that format, not a gain in ppm. */
+    if (first)
+        return p->dcBias >= -100 && p->dcBias <= 100 &&
+               (p->source == 3 || ((p->source == 4 || (first == 6 && p->source == 5)) &&
+                                   p->dcGain >= 9 && p->dcGain <= 11 &&
+                                   p->acBias >= -100 && p->acBias <= 100));
+    int limit = G(int, 32);
+    return p->source >= -5 && p->source <= 5 && p->dcGain >= 200000 && p->dcGain <= 4000000 &&
+           p->acGain >= 200000 && p->acGain <= 4000000 && p->dcBias >= -limit &&
+           p->dcBias <= limit && p->acBias >= -limit - p->dcBias && p->acBias <= limit - p->dcBias;
 }
 static void readPair(int first, Record *latest)
 {
     Record a, b;
-    int va = disk(first, &a, 0) && valid(&a), vb = disk(first + 1, &b, 0) && valid(&b);
+    int va = disk(first, &a, sizeof a, 0) && valid(&a, first);
+    int vb = disk(first + 1, &b, sizeof b, 0) && valid(&b, first);
     if (va || vb)
         *latest = vb && (!va || (int)(b.seq - a.seq) > 0) ? b : a;
+    else
+        *latest = (Record){0};
 }
 static void load(void)
 {
@@ -157,7 +167,8 @@ static int storePair(int first, Record *latest, Profile p)
     Record r = {0x31434750, latest->seq + 1, base(), p, 0}, v;
     r.crc = crc(&r, sizeof r - 4);
     int slot = first + (r.seq & 1);
-    if (!disk(slot, &r, 1) || !disk(slot, &v, 0) || !valid(&v) || v.seq != r.seq || v.crc != r.crc)
+    if (!valid(&r, first) || !disk(slot, &r, sizeof r, 1) || !disk(slot, &v, sizeof v, 0) ||
+        !valid(&v, first) || v.seq != r.seq || v.crc != r.crc)
         return 0;
     *latest = r;
     return 1;
@@ -171,8 +182,7 @@ static int save(Profile p)
 }
 static int hasZero(void)
 {
-    return referenceZero.magic && (referenceZero.p.source == 3 || referenceZero.p.source == 4) &&
-           referenceZero.base == base() && absval(referenceZero.p.dcBias) <= 100;
+    return referenceZero.magic && referenceZero.base == base();
 }
 static int genmenu(void)
 {
@@ -185,7 +195,8 @@ static void showGenMenu(int show)
 {
     R(unsigned char, 0x42e68bcf) = show ? 18 : 0;
     R(unsigned short, 0x42e68bc8) = show ? 0x0512 : 0x0405;
-    PROC(0x4003cdc0)();
+    if (!show)
+        dirty(); /* leave() redraws after restoring GEN on exit. */
 }
 static void apply(void)
 {
@@ -199,6 +210,7 @@ static struct {
     uint64_t pan;
 } scope;
 static unsigned pointTime, lastFrame, stable;
+static int preview, previewValid;
 static int readings[5], lastMedian, haveMedian, zeroRetries, acRetries, fineZero, fineGain;
 static struct InputState {
     unsigned char on, coupling, probe, gain, band;
@@ -252,7 +264,9 @@ __attribute__((target("thumb"), noinline)) static void scopeConfig(int restore)
 }
 static void leave(void)
 {
+    live = current.magic && current.p.source > 0 && current.base == base() ? current.p : identity;
     if (armed) {
+        gen_enabled = 0;
         if (!ext)
             scopeConfig(1);
         G(int, 0) = savedHz;
@@ -260,14 +274,13 @@ static void leave(void)
         G(int, 8) = savedOff;
         G(int, 12) = savedDuty;
         G(unsigned char, -2) = savedWave;
-        G(unsigned char, 100) = savedOn;
+        gen_enabled = savedOn;
+        apply();
     }
-    live = current.magic && current.p.source > 0 && current.base == base() ? current.p : identity;
     armed = 0;
     resetPending = 0;
     page = 0;
     issue = 0;
-    apply();
     PROC(0x4003cdc0)();
 }
 static int square(void)
@@ -281,6 +294,9 @@ static int square(void)
 static int measureSlot(void)
 {
     static const unsigned char dcOrder[] = {2, 6, 1, 5, 0};
+    /* Measure the common zero before testing agreement at either polarity. */
+    if (!ext && inputMode == 2 && step < 2)
+        return step ^ 1;
     return ext == 2 ? dcOrder[step] : step;
 }
 static int target(void)
@@ -293,13 +309,17 @@ static int target(void)
     }
     return page == ZERO ? 0 : page == MEASURE ? tests[measureSlot()] : verify[step];
 }
+static int fineRange(void)
+{
+    return (page == VERIFY && step >= 3) || (page == ZERO && step >= 1);
+}
 __attribute__((target("thumb"), noinline)) static void stimulus(void)
 {
     if (replaying)
         return;
     int sq = square();
     if (!ext) {
-        unsigned gain = ((page == VERIFY && step >= 3) || (page == ZERO && step >= 1)) ? fineGain : 4;
+        unsigned gain = fineRange() ? fineGain : 4;
         unsigned resolution = sq ? 0 : 8;
         int update = S(uint8_t, 0x660) != resolution;
         for (int k = 0; k < 2; k++)
@@ -311,24 +331,23 @@ __attribute__((target("thumb"), noinline)) static void stimulus(void)
                 }
             }
         if (update) {
+            S(uint16_t, 0x27e) = 251;
             S(uint8_t, 0x660) = resolution;
             PROC(0x4004a510)();
             PROC(0x4003e708)();
         }
     }
-    G(unsigned char, 100) = 0;
-    PROC(0x4004eeec)();
     G(unsigned char, -2) = sq ? 1 : 13;
     G(int, 0) = sq ? 1000 : 0;
     G(int, 4) = sq ? (page == MEASURE ? 2000 : step >= 4 ? 20 : 1000) : 0;
     G(int, 8) = sq ? 0 : target();
     G(int, 12) = 500;
+    gen_enabled = page != ZERO;
     apply();
-    G(unsigned char, 100) = page != ZERO;
-    PROC(0x4004eeec)();
     typed = magnitude = negative = 0;
     pointTime = R(unsigned, 0x42e68cd8);
     lastFrame = R(unsigned, 0x430606d0);
+    previewValid = mismatch = validInputs = 0;
     stable = 0;
 }
 static void confirm(int mode)
@@ -341,111 +360,72 @@ static void start(int external)
 {
     runMode = external;
     accepted = 0;
-    savedHz = G(int, 0);
-    savedAmp = G(int, 4);
-    savedOff = G(int, 8);
-    savedDuty = G(int, 12);
-    savedWave = G(unsigned char, -2);
-    savedOn = G(unsigned char, 100);
-    armed = 1;
-    validInputs = mismatch = 0;
     dcCount = 0;
-    haveMedian = badPoint = zeroRetries = acRetries = 0;
+    haveMedian = zeroRetries = acRetries = 0;
     zeroUsed = external == 0 && hasZero();
-    fineGain = zeroUsed && referenceZero.p.source == 4 ? clamp(referenceZero.p.dcGain, 9, 11) : 11;
+    if (!replaying)
+        pairZero = 0;
+    /* A coarse offset can push the first 20 mVpp test outside ±20 mV.
+       Allow ±40 mV until a saved input zero specifies the fine range. */
+    fineGain = zeroUsed && referenceZero.p.source >= 4 ? clamp(referenceZero.p.dcGain, 9, 11)
+                                                        : inputMode == 2 ? 10 : 11;
     chZero = zeroUsed ? referenceZero.p.dcBias : 0;
     resetPending = 0;
     live = identity;
     ext = external == 3 ? 2 : external == 1;
-    if (!ext)
-        scopeConfig(0);
+    /* Back and restart replay only the accepted readings. Keep the original
+       settings and never pulse the operator's previous signal between steps. */
+    if (!armed) {
+        savedHz = G(int, 0);
+        savedAmp = G(int, 4);
+        savedOff = G(int, 8);
+        savedDuty = G(int, 12);
+        savedWave = G(unsigned char, -2);
+        savedOn = gen_enabled;
+        armed = 1;
+        if (!ext) {
+            gen_enabled = 0;
+            apply();
+            scopeConfig(0);
+        }
+    }
     page = external == 2 ? ZERO : MEASURE;
     step = issue = 0;
     stimulus();
 }
-/* Use an actual processed CH1 record. Median of each half rejects edge overshoot.
-   Convert Q6 deflection to millivolts using the current full-resolution range. */
-__attribute__((target("thumb"), noinline)) static int channel(int ch, int *mv)
+static int channel(int ch, int *mv)
 {
-    if (!S(unsigned char, ch ? 0x102 : 0x3e) || S(unsigned char, ch ? 0x103 : 0x3f) ||
-        S(unsigned char, 0x3c))
-        return 0;
-    unsigned count = S(unsigned, 0x454), start = S(unsigned, 0x2c4);
-    if (!count || start >= 201000 || count > 201000 - start || S(unsigned, ch ? 0x264 : 0x1bc) != 6)
-        return 0;
-    const volatile uint16_t *p = (void *)((ch ? 0x42b29f44u : 0x42ac7cf4u) + 2 * start);
-    unsigned bins[504] = {0}, n = 0, stride = count / 4096 + 1;
-    unsigned total = 0;
-    for (unsigned i = 0; i < count; i += stride) {
-        unsigned x = p[i] >> 6;
-        if (x < 2 || x >= 502)
-            return 0;
-        bins[x]++;
-        total += p[i];
-        n++;
-    }
-    if (n < 32)
-        return 0;
-    int lo = 0, hi = 0;
-    unsigned sum = 0;
-    for (int i = 0; i < 504; i++) {
-        sum += bins[i];
-        if (sum * 4 < n)
-            lo = i + 1;
-        if (sum * 4 < 3 * n)
-            hi = i + 1;
-    }
-    int uv = S(int32_t, ch ? 0xa18 : 0x9b8);
-    int mean = (uv + (uv < 0 ? -500 : 500)) / 1000;
-    if (!square()) {
-        if (hi - lo > 4)
-            return 0;
-        *mv = mean;
-        return 1;
-    }
-    int hz = S(int32_t, ch ? 0xa38 : 0x9d8) / 1000;
-    if (hz < 975 || hz > 1025 || hi <= lo + 4)
-        return 0;
-    int upper = (page == MEASURE ? step == 3 : (step == 1 || step == 4));
-    unsigned sumPlateau = 0, nPlateau = 0;
-    for (unsigned i = 0; i < count; i += stride) {
-        unsigned q = p[i];
-        if (absval((int)(q >> 6) - (upper ? hi : lo)) <= 2) {
-            sumPlateau += q;
-            nPlateau++;
-        }
-    }
-    if (nPlateau < n / 8)
-        return 0;
-    double px = (double)sumPlateau / (64.0 * nPlateau);
-    double div = S(unsigned, ch ? 0x110 : 0x50) * 0.001;
-    *mv = mean + (int)((px - total / (64.0 * n)) * div / 63.0);
-    return 1;
+    int upper = page == MEASURE ? step == 3 : (step == 1 || step == 4);
+    int paired = !ext && inputMode == 2 && (!zeroUsed || referenceZero.p.source == 5);
+    return PC->gen_channel(ch, square() ? (upper ? 1 : -1) : 0,
+                           paired ? (fineRange() ? fineGain : 4) : 0, mv);
 }
 static void chooseInput(int mode)
 {
     inputMode = mode;
-    referenceZero.magic = 0;
     readPair(2 + 2 * mode, &referenceZero);
 }
 static int fallback(void)
 {
     return page == FAILED && !ext && inputMode == 2;
 }
+/* Round half-mV ties in the same direction at both polarities.
+   Truncation toward zero would reduce a symmetric span by 1 mV. */
+static int pairMean(void)
+{
+    return (reading1 + reading2 + 1) >> 1;
+}
 static int sample(int *m)
 {
-    mismatch = 0;
     if (inputMode < 2)
         return channel(inputMode, m);
     validInputs = channel(0, &reading1);
     validInputs |= channel(1, &reading2) << 1;
-    if (validInputs != 3)
+    if (validInputs != 3) {
+        mismatch = 0;
         return 0;
-    int tol = 2 + absval(target()) / 100;
-    mismatch = absval(reading1 - reading2) > tol;
-    if (mismatch)
-        return 0;
-    *m = (reading1 + reading2) / 2;
+    }
+    *m = pairMean();
     return 1;
 }
 static void sort(int *v, int n)
@@ -458,6 +438,44 @@ static void sort(int *v, int n)
         }
         v[j] = x;
     }
+}
+/* Filter each input independently. Opposite excursions must not cancel in
+   an average and make an unstable or disconnected input look trustworthy. */
+static int settled(int m)
+{
+    int both = inputMode == 2;
+    readings[stable] = both ? reading1 : m;
+    if (both)
+        ch2Readings[stable] = reading2;
+    if (++stable < 5)
+        return 0;
+    stable = mismatch = 0;
+    int limit = page == ZERO || fineRange() ? 2 : 8;
+    sort(readings, 5);
+    if (readings[3] - readings[1] > limit)
+        return 0;
+    if (!both) {
+        lastMedian = readings[2];
+        return 1;
+    }
+    sort(ch2Readings, 5);
+    if (ch2Readings[3] - ch2Readings[1] > limit)
+        return 0;
+    reading1 = readings[2];
+    reading2 = ch2Readings[2];
+    int diff = reading1 - reading2;
+    if (!step && (page == MEASURE || page == ZERO)) {
+        /* Bound the initial differential to one pixel at 1 V/div.
+           Never use it as an absolute GEN offset or on the fine range. */
+        mismatch = absval(diff) > 16;
+        if (!mismatch)
+            pairZero = diff;
+    } else
+        mismatch = absval(diff - (fineRange() ? 0 : pairZero)) > 2 + absval(target()) / 100;
+    if (mismatch)
+        return 0;
+    lastMedian = pairMean();
+    return 1;
 }
 __attribute__((target("thumb"), noinline)) static int dcFit(int *gain, int *bias)
 {
@@ -516,8 +534,8 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
         history[accepted++] = m;
     }
     if (page == ZERO) {
-        if (!replaying && (absval(m) > 100 || (activeInput(0) && S(int32_t, 0x9d0) > 30000) ||
-                           (activeInput(1) && S(int32_t, 0xa30) > 30000))) {
+        if (!replaying && (absval(m) > 100 || (activeInput(0) && S(uint64_t, 0x9d0) > 30000) ||
+                           (activeInput(1) && S(uint64_t, 0xa30) > 30000))) {
             abortCal(3);
             return;
         }
@@ -539,7 +557,9 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
             return;
         }
         Profile z = identity;
-        z.source = 4;
+        /* Source 5 in a T4Z12 file identifies zeros taken from paired Q6
+           records. Older zeros must still use the original Vavg conversion. */
+        z.source = inputMode == 2 ? 5 : 4;
         z.dcGain = fineGain;
         z.dcBias = chZero;
         z.acBias = m;
@@ -554,7 +574,7 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
     }
     if (!ext)
         m -= (page == VERIFY && step >= 3)
-                 ? (zeroUsed && referenceZero.p.source == 4 ? referenceZero.p.acBias : 0)
+                 ? (zeroUsed && referenceZero.p.source >= 4 ? referenceZero.p.acBias : 0)
                  : chZero;
     issue = 0;
     if (page == MEASURE) {
@@ -571,7 +591,7 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
         if (step == (ext == 2 ? 5 : 3)) {
             int span = before[2] - before[0];
             if (span < 500 || span > 10000) {
-                rejectResponse("DC span", 2000, span);
+                rejectResponse(T("DC span", "Размах DC"), 2000, span);
                 return;
             }
         }
@@ -579,11 +599,11 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
             trial = current.base == base() && current.p.source > 0 ? current.p : identity;
             int acCenter = trial.dcBias + trial.acBias;
             if (!dcFit(&trial.dcGain, &trial.dcBias)) {
-                rejectResponse("DC fit", 1000, before[2]);
+                rejectResponse(T("DC fit", "Расчёт DC"), 1000, before[2]);
                 return;
             }
             if (absval(trial.dcBias) > G(int, 32)) {
-                rejectResponse("DC offset limit", G(int, 32), trial.dcBias);
+                rejectResponse(T("DC offset limit", "Предел сдвига DC"), G(int, 32), trial.dcBias);
                 return;
             }
             trial.acBias = acCenter - trial.dcBias;
@@ -593,30 +613,26 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
             step = 0;
         } else if (step == 7) {
             int dc = before[2] - before[0], ac = before[3] - before[4];
-            if (dc < 500 || dc > 10000) {
-                rejectResponse("DC span", 2000, dc);
-                return;
-            }
             if (ac < 500 || ac > 10000) {
-                rejectResponse("AC span", 2000, ac);
+                rejectResponse(T("AC span", "Размах AC"), 2000, ac);
                 return;
             }
             int midpoint = (before[0] + before[2]) / 2;
             if (absval(2 * before[1] - before[0] - before[2]) > 60) {
-                rejectResponse("DC midpoint", midpoint, before[1]);
+                rejectResponse(T("DC midpoint", "Середина DC"), midpoint, before[1]);
                 return;
             }
             trial = (Profile){ext              ? 2
                               : inputMode == 0 ? 1
                                                : inputMode + 3,
-                              2000000000 / dc, -before[1] * 2000 / dc, 2000000000 / ac,
-                              (before[1] - (before[3] + before[4]) / 2) * 2000 / dc};
+                              0, 0, 2000000000 / ac,
+                              (int)((before[1] - (before[3] + before[4]) / 2) * 2000.0 / dc)};
             if (!dcFit(&trial.dcGain, &trial.dcBias)) {
-                rejectResponse("DC fit", 1000, before[2]);
+                rejectResponse(T("DC fit", "Расчёт DC"), 1000, before[2]);
                 return;
             }
             if (absval(trial.dcBias) > G(int, 32) || absval(trial.acBias + trial.dcBias) > G(int, 32)) {
-                rejectResponse("GEN offset limit", G(int, 32),
+                rejectResponse(T("GEN offset limit", "Предел сдвига GEN"), G(int, 32),
                                absval(trial.dcBias) > G(int, 32) ? trial.dcBias
                                                                  : trial.dcBias + trial.acBias);
                 return;
@@ -631,7 +647,7 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
         if (ext == 2) {
             int goal = target();
             if (absval(m - goal) > (goal ? 25 : 1)) {
-                rejectResponse("VERIFY DC", goal, m);
+                rejectResponse(T("DC verification", "Проверка DC"), goal, m);
                 return;
             }
             after[step++] = m;
@@ -686,7 +702,7 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
                     badTarget = 0;
                     badValue = mid2 / 2;
                 }
-                rejectResponse("VERIFY", badTarget, badValue);
+                rejectResponse(T("Verification", "Проверка"), badTarget, badValue);
                 return;
             }
             if (!save(trial)) {
@@ -704,10 +720,10 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
    applied to GEN. A prefix cannot contain the terminal save operation. */
 __attribute__((target("thumb"), noinline)) static void rewindRun(int count)
 {
-    if (armed)
-        leave();
     replaying = 1;
     start(runMode);
+    if (!count)
+        pairZero = 0;
     for (int i = 0; i < 7; i++)
         before[i] = 0;
     for (int i = 0; i < 6; i++)
@@ -734,16 +750,9 @@ static void text(int x, int y, const char *s)
 }
 static void number(int x, int y, int n)
 {
-    char s[13], *p = s + 12;
-    *p = 0;
-    unsigned m = n < 0 ? -n : n;
-    do {
-        *--p = '0' + m % 10;
-        m /= 10;
-    } while (m);
-    if (n < 0)
-        *--p = '-';
-    text(x, y, p);
+    char s[13];
+    numstr(s, n, 0, 0);
+    text(x, y, s);
 }
 __attribute__((target("thumb"), noinline)) static void coefficient(int x, unsigned bits)
 {
@@ -801,9 +810,9 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
     box(310, 4, 644, 403, 0x1083);
     fill(325, 98, 604, 1, KEY);
     lineText(323, 64, FG, T("GEN CALIBRATION", "Калибровка генератора"));
-    lineText(638, 64, PICK, "T5");
+    lineText(638, 64, PICK, "T8d");
     button(731, 10, 104, T("Screenshot", "Снимок"));
-    button(844, 10, 92, T("Exit", "Назад"));
+    button(844, 10, 92, T("Exit", "Выход"));
     if (page == HOME) {
         text(332, 89, T("Input", "Вход"));
         button(430, 82, 194, inputName());
@@ -836,11 +845,7 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
         text(332, 375, "SysCal A/B/C");
         for (int i = 0; i < 3; i++)
             coefficient(470 + 126 * i, G(unsigned, 104 + i * 4));
-        if (badPoint) {
-            text(332, 287, "mV SET / READ");
-            number(451, 287, badTarget);
-            number(541, 287, badValue);
-        } else if (rejected)
+        if (rejected)
             text(332, 287,
                  T("SysCal rejected: generator response missing.",
                    "SysCal отклонена. Проверьте подключение GEN."));
@@ -850,6 +855,7 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
         if (request == 0) {
             text(332, 166, T("Connect GEN to", "Подключите GEN к"));
             text(510, 166, inputName());
+            text(651, 166, T("Probe switch: 1x", "Щупы в положении 1x"));
         } else
             text(332, 166,
                  T("Connect the reference meter to GEN.", "Подключите эталонный прибор к GEN."));
@@ -882,10 +888,10 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
         number(505, 116, badTarget);
         number(602, 116, badValue);
         if (failedStage == MEASURE && step == (ext == 2 ? 5 : 3) && dcCount == 3 && badTarget == 2000) {
-            text(332, 156, "SET mV");
-            text(422, 156, "READ mV");
-            text(524, 156, "CODE 31h");
-            text(650, 156, "CODE 32h");
+            text(332, 156, T("SET mV", "Задано"));
+            text(422, 156, T("READ mV", "Измерено"));
+            text(524, 156, T("CODE 31h", "Код 31h"));
+            text(650, 156, T("CODE 32h", "Код 32h"));
             for (int i = 0; i < 3; i++) {
                 int y = 185 + 27 * i;
                 number(332, y, (i - 1) * 1000);
@@ -901,7 +907,7 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
                 number(346 + i * 104, 206, before[ix[i]]);
             }
             if (ext != 2) {
-                text(332, 250, "AC HIGH / LOW (mV)");
+                text(332, 250, T("AC HIGH / LOW (mV)", "AC верх / низ, мВ"));
                 number(526, 250, before[3]);
                 number(634, 250, before[4]);
             }
@@ -934,12 +940,14 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
         if (ext) {
             text(332, 141, T("Measured (mV)", "Измерено, мВ"));
             text(501, 141, negative ? "-" : "+");
-            number(521, 141, magnitude);
+            if (typed)
+                number(521, 141, magnitude);
+            else
+                text(521, 141, "--");
             if (ext == 1) {
-                int m;
                 text(670, 178, "CH1 (mV)");
-                if (channel(0, &m))
-                    number(670, 204, m);
+                if (previewValid)
+                    number(670, 204, preview);
                 else
                     text(670, 204, "--");
             }
@@ -948,10 +956,9 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
             for (int i = 0; i < 12; i++)
                 button(335 + (i % 3) * 72, 174 + (i / 3) * 36, 66, keys[i]);
         } else {
-            int m;
             text(332, 149, inputName());
-            if (sample(&m))
-                number(447, 149, m);
+            if (previewValid)
+                number(447, 149, preview);
             else
                 text(447, 149, T("Waiting for valid capture", "Ожидание захвата"));
         }
@@ -986,6 +993,10 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
             text(332, 312, T("Input zero (mV)", "Ноль входа, мВ"));
             number(595, 312, chZero);
         }
+        if (!ext && inputMode == 2) {
+            text(332, 340, T("CH1 - CH2 at 1 V/div (mV)", "CH1 - CH2 при 1 В/дел, мВ"));
+            number(595, 340, pairZero);
+        }
     }
     if (canEdit()) {
         if (accepted && page != FAILED)
@@ -1012,58 +1023,74 @@ static void genPaint(void)
     }
     if (!page) {
         fill(32, 358, 269, 126, PANEL);
-        lineText(50, 379, FG, T("Generator", "Генератор"));
+        key(49, 369, 114, 42, T("GEN 0 V", "GEN 0 В"), !gen_enabled);
+        key(170, 369, 114, 42, T("GEN On", "GEN Вкл."), gen_enabled);
         button(49, 422, 235, T("GEN CAL", "Калибровка GEN"));
         return;
     }
-    if (armed && !ext && (page == MEASURE || page == VERIFY || page == ZERO)) {
+    /* A paint can occur several times for one acquisition. Use the same
+       settled sample for both the median and its preview, once per frame. */
+    if (armed && ext != 2) {
         unsigned age = R(unsigned, 0x42e68cd8) - pointTime, frame = R(unsigned, 0x430606d0);
-        if (age >= 8000 && mismatch) {
+        if (ext) {
+            if (age >= 200 && frame != lastFrame) {
+                lastFrame = frame;
+                previewValid = channel(0, &preview);
+            }
+        } else if (age >= 8000 && mismatch) {
             rejectResponse("CH1 / CH2 (mV)", reading1, reading2);
         } else if (age >= 8000)
             abortCal(3);
         else if (age >= 200 && frame != lastFrame) {
             lastFrame = frame;
-            int m;
-            if (!sample(&m))
+            previewValid = sample(&preview);
+            if (!previewValid)
                 stable = 0;
-            else if ((readings[stable++] = m), stable == 5) {
-                sort(readings, 5);
-                stable = 0;
-                if (readings[3] - readings[1] <=
-                    ((page == ZERO || (page == VERIFY && step >= 3)) ? 2 : 8)) {
-                    lastMedian = readings[2];
-                    haveMedian = 1;
-                    record(lastMedian);
-                }
+            else if (settled(preview)) {
+                haveMedian = 1;
+                record(lastMedian);
             }
         }
     }
     drawWizard();
 }
+/* The wizard draws relative to (−5,45). A release outside the button
+   must never confirm output, erase a correction or enter a nearby digit. */
+static int wizardHit(int x, int y, int l, int t, int w, int h)
+{
+    return hit(x, y, l, t, w, h) && hit(PX(8) + 5, PX(10) - 45, l, t, w, h);
+}
 static int inside(int x, int y, int l, int t, int w)
 {
-    return x >= l && x < l + w && y >= t && y < t + (page ? 32 : 42);
+    return wizardHit(x, y, l, t, w, 32);
 }
 __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
 {
-    int home = genmenu();
-    if (!home)
+    int x = PX(4), y = PX(6);
+    if (!page && !hit(x, y, 49, 369, 235, 95))
         return 0;
-    unsigned stage = R(unsigned char, 0x42e68bbc);
-    int x = R(uint16_t, 0x42e68bb4), y = R(uint16_t, 0x42e68bb6);
-    if (!page && !inside(x, y, 49, 422, 235))
-        return 0;
-    if (stage != 2)
+    if (TW(12) != 2 || absval(PX(8) - x) > 18 || absval(PX(10) - y) > 18)
         return 1;
-    int ex = R(uint16_t, 0x42e68bb8), ey = R(uint16_t, 0x42e68bba);
-    if (absval(ex - x) > 18 || absval(ey - y) > 18)
+    if (!page) {
+        int on = x >= 170, left = on ? 170 : 49;
+        if (hit(x, y, left, 369, 114, 42) && hit(PX(8), PX(10), left, 369, 114, 42)) {
+            if (gen_enabled != (unsigned)on) {
+                gen_enabled = on;
+                apply();
+                dirty();
+            }
+        } else if (y >= 422 && hit(PX(8), PX(10), 49, 422, 235, 42)) {
+            resetPending = 0;
+            page = HOME;
+            issue = 0;
+            showGenMenu(0);
+        }
         return 1;
-    /* Layout inside the native menu rectangle, below the toolbar. */
-    if (page) {
-        x += 5;
-        y -= 45;
     }
+    x += 5;
+    y -= 45;
+    if (!inside(x, y, 738, 219, 194))
+        resetPending = 0;
     if (fallback()) {
         if (validInputs != 2 && inside(x, y, 332, 198, 194)) {
             chooseInput(0);
@@ -1090,13 +1117,6 @@ __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
             return 1;
         }
     }
-    if (!page) {
-        resetPending = 0;
-        page = HOME;
-        issue = 0;
-        showGenMenu(0);
-        return 1;
-    }
     if (inside(x, y, 731, 10, 104)) {
         PROC(0x4003506c)();
         return 1;
@@ -1107,9 +1127,9 @@ __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
         return 1;
     }
     if (page == CONFIRM) {
-        if (hit(x, y, 738, 263, 194, 38))
+        if (wizardHit(x, y, 738, 263, 194, 38))
             start(request);
-        else if (hit(x, y, 332, 263, 194, 38))
+        else if (wizardHit(x, y, 332, 263, 194, 38))
             page = HOME;
     } else if (page == HOME) {
         if (inside(x, y, 430, 82, 194)) {
@@ -1133,9 +1153,10 @@ __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
         } else if (inside(x, y, 738, 219, 194)) {
             if (!resetPending)
                 resetPending = 1;
-            else if (save(identity))
+            else if (save(identity)) {
+                apply();
                 leave();
-            else
+            } else
                 issue = 5;
         }
     } else if (page == CONNECT && inside(x, y, 332, 178, 194)) {
@@ -1143,8 +1164,11 @@ __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
     } else if (page == MEASURE || page == VERIFY) {
         if (ext && inside(x, y, 669, 277, 194))
             record(0);
-        else if (ext && x >= 335 && x < 551 && y >= 174 && y < 318) {
-            int k = (y - 174) / 36 * 3 + (x - 335) / 72;
+        else if (ext && hit(x, y, 335, 174, 216, 144)) {
+            int row = (y - 174) / 36, col = (x - 335) / 72;
+            if (!inside(x, y, 335 + 72 * col, 174 + 36 * row, 66))
+                return 1;
+            int k = row * 3 + col;
             if (k == 9)
                 negative = !negative;
             else if (k == 11) {
@@ -1153,6 +1177,7 @@ __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
             } else if (magnitude < 1000) {
                 magnitude = magnitude * 10 + (k == 10 ? 0 : k + 1);
                 typed = 1;
+                issue = 0;
             }
         }
     }

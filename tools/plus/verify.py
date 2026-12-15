@@ -18,8 +18,10 @@ from unicorn.arm_const import (
 )
 
 from plus.armtest import BASE, GEN, SYS, TOUCH, B, Machine, wave
-from plus.pack import SHA, T3_SHA, PLUS_SHA, build, elfparts, sha
-from plus.paths import BUILD, INPUTS, ORIG, OUT
+from plus.extend import DISK, EXT, END, GATE, PC, loadpart
+from plus.pack import SHA, PLUS_SHA, build, build_bode, elfparts, sha
+from plus.paths import BUILD, DONOR, ORIG, OUT, ROOT
+from plus.upstream import allowed
 
 if not __debug__:
     raise SystemExit("Tests need assertions")
@@ -30,12 +32,15 @@ sections, syms = elfparts(elf)
 assert sha(orig) == SHA and sha(mod) == PLUS_SHA
 assert build(orig, elf, False) == mod
 hooks = {
+    0x6AF08, 0x6B2C4, 0x3A598, 0x4D340,
+    0x18F70,
     0x8CB80,
     0x3476C,
     0x3477C,
     0x3CF5C,
     0x3CF78,
     0x346D0,
+    0x4197C,
     0x4D19C,
     0x53A78,
     0x53AA8,
@@ -54,21 +59,20 @@ def added(i):
     return (
         0x23000 <= i < 0x23000 + 58064
         or (pc & ~3) in hooks
+        or (pc & ~3) in (0x498F4, 0x498F8, 0x498FC, 0x499C0, 0x499E4, 0x31C5C)
+        or pc == 0x90315
+        or allowed(pc)
         or 0x46680 <= pc < 0x47800
-        or 0x80AA0 <= pc < 0x80AB3
+        or 0x80AA0 <= pc < 0x80AB4
     )
 
 
-previous = INPUTS / "DPOS350P_Bode_T3.iso"
-if previous.exists():
-    raw = previous.read_bytes()
-    assert sha(raw) == T3_SHA
-    changes = [i for i in range(len(raw) - 36) if raw[i] != mod[i]]
-    assert all(added(i) for i in changes)
-    assert {(i - 0x51020) & ~3 for i in changes} >= hooks
-    print(
-        "Independent comparison against T3 image: %d bytes in permitted T5 regions" % len(changes)
-    )
+raw = build_bode(orig, elf, DONOR.read_bytes())
+assert mod[0x51020 + 0x80AA0 : 0x51020 + 0x80AB5] == b"FDPOS_0.2.7_Plus_T8d\0"
+changes = [i for i in range(len(raw) - 36) if raw[i] != mod[i]]
+assert all(added(i) for i in changes)
+assert {(i - 0x51020) & ~3 for i in changes} >= hooks
+print("Compared with the pinned Bode stage: %d bytes in permitted T8 regions" % len(changes))
 # Independent checks on each modified byte and all 9 checksum words.
 parts = list(struct.unpack(">9I", orig[-36:]))
 for i, (a, b) in enumerate(zip(orig[:-36], mod[:-36])):
@@ -78,8 +82,11 @@ for i, (a, b) in enumerate(zip(orig[:-36], mod[:-36])):
     assert (
         added(i)
         or 0x37AD8 <= pc < 0x39C00
-        or (pc & ~3) in (0x3A4C0, 0x3A4C8, 0x3A4E4, 0x3A500, 0x3A51C)
-        or 0x80AA0 <= pc < 0x80AB3
+        or (pc & ~3) in (0x39F1C, 0x39FC0, 0x3A004, 0x3A300, 0x3A304, 0x3A42C,
+                          0x3A4C0, 0x3A51C, 0x3A538)
+        or 0x39F70 <= pc < 0x39F88
+        or 0x3A124 <= pc < 0x3A1A8
+        or 0x3A4C8 <= pc < 0x3A4E4
         or 0x45974 <= pc < 0x48E84
         or 0x55FE0 <= pc < 0x55FE8
         or 0x2A54C <= pc < 0x2A55C
@@ -89,9 +96,10 @@ for i, (a, b) in enumerate(zip(orig[:-36], mod[:-36])):
         parts[8 - j] += ((b >> j & 1) - (a >> j & 1)) * (i - 0x1000)
 assert [v % 2**32 for v in parts] == list(struct.unpack(">9I", mod[-36:]))
 print("Image", sha(mod), "size", len(mod), "bytes; all 9 footer words verified.")
-calibration = slice(0x51020 + 0x39C08, 0x51020 + 0x3A300)
-assert mod[calibration] == orig[calibration]
-print("Bode calibration and point handler unchanged.")
+for lo, hi in [(0x39C08, 0x39F1C), (0x3A008, 0x3A124), (0x3A1A8, 0x3A300)]:
+    region = slice(0x51020 + lo, 0x51020 + hi)
+    assert mod[region] == orig[region]
+print("Stock Bode delay calculation, save and acquisition routines preserved.")
 
 
 def args(m):
@@ -221,7 +229,7 @@ class TestScope(Machine):
         self.w(B + 0xAD10, "d", cal)
         # Match the factory point lookup for all three captures
         if cal:
-            self.w(0x42E554B0, "I", 1)
+            self.w(0x42E554B0, "4I", 1000, 1000, 100, 1)
             self.w(0x42E554B0 + 0x10, "I", 1000)
             self.w(0x42E554B0 + 0x4C0, "d", 1.0)
             self.w(0x42E554B0 + 0xE20, "d", cal)
@@ -235,6 +243,128 @@ def err(v, e):
     return abs((v - e + 180) % 360 - 180)
 
 
+def check_bode_calibration():
+    cal = 0x42E554B0
+    inputs = wave(-45)
+    frequencies = list(range(1_000_000, 50_000_001, 200_000))
+
+    def run(img, lost_a=None, lost_b=None):
+        scope, saves = TestScope(img), []
+        scope.stub(0x43D54, lambda pc, m: saves.append(scope.n))
+        scope.put = lambda k, f: (
+            inputs,
+            0 if k == lost_a else 1_000_000,
+            0 if k == lost_b else 500_000,
+        )
+        # Non-neutral previous gain/delay, including a canary past the last entry.
+        for i in range(len(frequencies) + 1):
+            scope.w(cal + 0x4C0 + i * 8, "d", 0.8)
+            scope.w(cal + 0xE20 + i * 8, "d", -2.0)
+        before = scope.m.mem_read(cal + 0x4C0, 4800)
+        scope.run(0x39EB8)
+        assert scope.r(TOUCH + 0x16, "B") == 1
+        return scope, saves, before
+
+    factory = ROOT / "local/stock/DPOS350P-FNIRSI-2025619.iso"
+    reference = orig
+    if factory.is_file():
+        reference = factory.read_bytes()
+        assert sha(reference) == "6635ddd661fa6aa6a36672c1428e74d0f78913a24fd5a425cebedff0acefd58c"
+        region = slice(0x51020 + 0x37AD8, 0x51020 + 0x3A680)
+        assert reference[region] == orig[region]
+        print("Verified FNIRSI 20250619 Bode routines against Tedval 0.2.7.")
+    old, saves, _ = run(reference, 5)
+    assert old.f == frequencies + [0] and saves == [247]
+    assert math.isinf(old.r(cal + 0x4C0 + 5 * 8, "d"))
+    print("Original Bode calibration: extra 0 Hz capture and infinite gain after one lost input.")
+    for pair in [(0, None), (None, 5), (245, 245)]:
+        scope, saves, before = run(mod, *pair)
+        assert not saves and scope.r(B + 0x47, "B") == 0
+        assert scope.m.mem_read(cal + 0x4C0, 4800) == before
+    scope, saves, _ = run(mod)
+    assert scope.f == frequencies and saves == [246]
+    for i in range(247):
+        assert scope.r(cal + 0x4C0 + i * 8, "d") == (0.5 if i < 246 else 0.8)
+        assert scope.r(cal + 0xE20 + i * 8, "d") == (45 if i < 246 else -2)
+    print("Calibration: 246 captures, one save. Missing inputs leave both old tables intact.")
+
+    # A new normal sweep clears the calibration flag before using the table.
+    scope.w(B + 0xAD18, "B", 0)
+    for i in range(246):
+        scope.w(cal + 0x4C0 + i * 8, "d", 0.5 + i / 1024)
+        scope.w(cal + 0xE20 + i * 8, "d", i - 100)
+    for f, index in [
+        (999999, None),
+        (1000000, 0),
+        (1099999, 0),
+        (1100000, 1),
+        (1200001, 1),
+        (50000000, 245),
+        (50000001, None),
+    ]:
+        scope.run(0x3A044, f)
+        gain, delay = (1, 0) if index is None else (0.5 + index / 1024, index - 100)
+        assert scope.r(B + 0xAD08, "d") == gain and scope.r(B + 0xAD10, "d") == delay
+        assert abs(scope.r(B + 0xAD00, "d") - 500000 / gain) < 1e-8
+    print("Nearest Bode correction at the first/last record, midpoint and out of range: OK")
+
+
+def check_sweep():
+    scope = TestScope(mod)
+    for lo, hi, n in [
+        (0, 100, 20),
+        (10, 100, 0),
+        (10, 100, 501),
+        (100, 10, 20),
+        (10, 50000001, 20),
+        (10, 100, 0xFFFFFFFF),
+    ]:
+        scope.w(B + 0x54, "III", lo, hi, n)
+        scope.w(B + 0x47, "B", 1)
+        scope.run(0x3A300)
+        assert not scope.f and scope.r(B + 0x47, "B") == 0
+    samples = wave(-45)
+    scope.put = lambda k, f: (samples, 0 if k % 3 == 0 else 1000000, 500000)
+    scope.w(B + 0x54, "III", 100, 1000, 20)
+    scope.run(0x3A300)
+    assert scope.text == [f"{i}%".encode() for i in range(0, 101, 5)]
+    assert scope.r(B + 0xAD19, "B") == scope.r(B + 0xAD1A, "B") == 1
+    assert all(scope.r(B + 0x68 + i * 8, "d") == 0.5 for i in range(21))
+    scope.w(B + 0x47, "B", 0)
+    scope.w(B + 0xAC60, "B", 1)
+    scope.sym("plot")
+    scope.sym("cursors")
+    assert scope.r(B + 0xAC88, "d") == scope.r(B + 0xACA0, "d") == -32768
+    assert not any(scope.m.mem_read(B + 0x8D20, 2 * 840))
+    print("Invalid sweep guard, 0..100% progress, recovered repeats and cancelled rows: OK")
+
+
+def check_shade():
+    from plus.screen import FB, screen
+
+    fast, stock = screen(mod), screen(mod)
+    # Exercise a varying RGB565 background. Compare the entire LCD to
+    # catch any off-by-one write outside the shaded rectangle.
+    pixels = (struct.pack("<65536H", *range(65536)) * 10)[: 1022 * 600 * 2]
+    for m in (fast, stock):
+        m.m.mem_write(FB, pixels)
+    for rows, width in [(3, 330), (5, 606)]:
+        height = 17 * rows + 2
+        x = fast.r(B, "H") + 6
+        y = fast.r(B + 2, "H") + fast.r(B + 6, "H") - height - 4
+        stock.run(0x2EA38, 0x50000000)
+        for j, v in enumerate([y, width, height], 1):
+            stock.m.reg_write(UC_ARM_REG_R0 + j, v)
+        stock.run(0x2ECC4, x)
+        fast.m.reg_write(UC_ARM_REG_R0 + 1, width)
+        fast.run(syms["shade"] | 1, rows)
+        assert fast.m.mem_read(FB, len(pixels)) == stock.m.mem_read(FB, len(pixels))
+    print("Bode overlay blending matches the original RGB565 rectangle pixel for pixel.")
+
+
+check_bode_calibration()
+check_sweep()
+check_shade()
 m = TestScope(mod)
 old = Machine(orig)
 for phi in [0, -45, 45, -90, 90, -170, 179, 180]:
@@ -265,6 +395,10 @@ def rc(f, hp=False):
 
 def sweep(hp):
     scope = TestScope(mod)
+    _, gate = loadpart("gate", GATE)
+    _, pc = loadpart("pc", PC)
+    scope.m.mem_write(EXT, mod[DISK:DISK + END - EXT])
+    scope.w(gate["ready"], "I", 1)
     scope.w(B + 0x54, "III", 100, 100000, 24)
     scope.w(B + 0xAC60, "B", 1)
     scope.w(B + 0xAC64, "II", 280, 560)
@@ -275,6 +409,13 @@ def sweep(hp):
 
     scope.put = feed
     scope.run(0x37AB8)
+    # Execute the native sweep exit hook, then compare the USB snapshot
+    # with every displayed point, including both endpoints.
+    assert scope.r(pc["table_id"], "B") != 0
+    assert struct.unpack("<4I", scope.m.mem_read(pc["table_info"] + 8, 16)) == (25, 100, 100000, 1000)
+    for j in range(25):
+        assert scope.r(0x43BD0000 + j * 12, "d") == scope.r(B + 0x3EE8 + 8 * j, "d")
+        assert scope.r(0x43BD0008 + j * 12, "i") == scope.r(B + 0x7D68 + 2 * j, "h")
     print("HP" if hp else "LP", scope.n, "acquisitions", scope.f[::3])
     assert scope.n == 75 and all(len(set(scope.f[i : i + 3])) == 1 for i in range(0, 75, 3))
     assert abs(scope.f[24] - 1000) <= 1
@@ -372,6 +513,7 @@ assert m2.n == 1 and m2.r(B + 0x47, "B") == 0
 print("Abort at first capture and repeat: OK")
 # Inclusive endpoint on a 500-step sweep; check interpolated last column.
 m3 = TestScope(mod)
+m3.w(B + 0xAC60, "B", 1)
 m3.w(B + 0xAD19, "BB", 1, 1)
 m3.w(B + 0x5C, "I", 500)
 m3.w(B + 0x3EE8 + 500 * 8, "d", -20.0)

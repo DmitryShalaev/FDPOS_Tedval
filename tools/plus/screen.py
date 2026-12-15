@@ -45,8 +45,8 @@ def render(m, syms):
 def export(m, name):
     from PIL import Image
 
-    raw = m.m.mem_read(FB, 1022 * 596 * 2)
-    Image.frombytes("RGB", (1022, 596), bytes(raw), "raw", "BGR;16").save(name)
+    raw = m.m.mem_read(FB, 1022 * 600 * 2)
+    Image.frombytes("RGB", (1022, 600), bytes(raw), "raw", "BGR;16").save(name)
 
 
 if __name__ == "__main__":

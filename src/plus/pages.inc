@@ -36,7 +36,7 @@ static U page(void)
     U p = X(0xac61);
     return X(0xac60) ? 2 : (p < 8 && p != 2 ? p : 0);
 }
-UI void advance_page(void)
+__attribute__((noinline, used, section(".advance"))) void advance_page(void)
 {
     U next = (page() + 1) & 7;
     X(0xac61) = next;
@@ -149,15 +149,19 @@ static U mark_line(const Mark *m, U n, const char *label, U tier, U colour)
     return x;
 }
 
-/* Subdue the grid/curve underneath the numbers with the original
-   RGB565 alpha blender. The curve remains visible through the table. */
+/* Use the stock rectangle's exact RGB565 blender on the grid and curves.
+   Most of this area is already black: black over black changes no pixel. */
 static void shade(U rows, U width)
 {
-    U height = 17 * rows + 2;
-    if (H16(4) <= width + 8 || H16(6) <= height + 5)
+    U height = 17 * rows + 2, left = H16(0) + 6, bottom = H16(2) + H16(6) - 4;
+    const H *fb = (const H *)AT(U, 0x40095498u);
+    if (!fb || left + width > 1022 || bottom > 596)
         return;
     INK(0x50000000u);
-    ((void (*)(U, U, U, U))0x4002ecc4u)(H16(0) + 6, H16(2) + H16(6) - height - 4, width, height);
+    for (U y = bottom - height; y < bottom; y++)
+        for (U x = left; x < left + width; x++)
+            if (fb[y * 1022 + x])
+                ((void (*)(U, U))0x4002ea88u)(x, y);
     INK(GRAY);
 }
 static const char levels[5][7] = {"0dB", "-3dB", "-6dB", "-10dB", "-20dB"};
@@ -172,8 +176,8 @@ static void markers(const Mark *peak, U n, U count, const Band *b)
     U prev = 0, tier = 0;
     for (U k = 0; k < count; k++, y += 17) {
         const Mark *m = k ? (left ? &b[k - 1].left : &b[k - 1].right) : peak;
-        U col = H16(0) + (U)(m->pos * H16(4) / n + 0.5);
-        if (k && m->hz > 0 && col + 53 > prev && prev + 53 > col)
+        U col = m->hz > 0 ? H16(0) + (U)(m->pos * H16(4) / n + 0.5) : 0;
+        if (k && col && col + 53 > prev && prev + 53 > col)
             tier++;
         else
             tier = 0;
@@ -246,7 +250,7 @@ static void summary(const Mark *peak, const Band *b)
 }
 UI void overlay(void)
 {
-    if (TOUCH(0x17))
+    if (TOUCH(0x17) || !X(0x47) || H16(4) < 650 || H16(6) < 160)
         return;
     U p = page(), n = W(0x5c);
     if (p == 2) {
@@ -254,8 +258,7 @@ UI void overlay(void)
         CALL0(0x40037c3cu);
         return;
     }
-    if (!X(0x47) || !X(0xad19) || !X(0xad1a) || n == 0 || n > 500 || H16(4) < 650 || H16(6) < 160 ||
-        !(D(0x8d18) > 0))
+    if (!X(0xad19) || !X(0xad1a) || n == 0 || n > 500 || !(D(0x8d18) > 0))
         return;
     U peak = 0;
     double best = MISSING;
@@ -270,8 +273,11 @@ UI void overlay(void)
         return;
     Mark pk = {peak, frequency(peak, n), best, PH(peak)};
     Band bands[4];
-    for (U j = 0; j < 4; j++)
-        span(&bands[j], peak, n, j);
+    /* All bandwidth pages need -3 dB for Q. Avoid searching the trace
+       and converting logarithmic frequencies for unused thresholds. */
+    for (U j = 0; j < (p ? 4u : 2u); j++)
+        if (p < 4 || !j || j == p - 4)
+            span(&bands[j], peak, n, j);
     FACE(MAIN_FONT);
     FONT(1);
     shade((p == 1 || p == 3) ? 5 : 3, p < 2 ? 354 : (p == 3 ? 606 : 476));

@@ -1,4 +1,4 @@
-"""Run T5's actual ARM/Thumb UI and the original touch handlers without hardware.
+"""Run T8's actual ARM/Thumb UI and the original touch handlers without hardware.
 Inputs are synthetic. Firmware images are checked before Unicorn execution."""
 
 import math
@@ -23,7 +23,7 @@ assert (sha(base), sha(mod), sha(donor)) == (SHA, PLUS_SHA, R41_SHA)
 assert build(base, elf, False) == mod
 assert index(base) == UI_INDEX.read_text("ascii")
 _, sy = elfparts(elf)
-print("Verified base, R41 donor and rebuilt T5; reproduced original text index.")
+print("Verified base, R41 donor and rebuilt T8; reproduced original text index.")
 
 
 def active(m, language):
@@ -125,7 +125,7 @@ def test_screen():
         )
         assert m.r(B + 0xAC60, "B") == int(p == 2)
         assert m.r(B + 0xAC61, "B") == p
-        frame = bytes(m.m.mem_read(FB, 1022 * 596 * 2))
+        frame = bytes(m.m.mem_read(FB, 1022 * 600 * 2))
         frames.append(sha(frame))
         shown = [w for x, y, w in text if y > 425]
         if p == 0:

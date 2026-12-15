@@ -165,13 +165,13 @@ def check_lf():
         fresh = LF(mod, mode)
         fresh.run(0x37AB8)
         assert len(fresh.records) == 63 and 0x4191C not in fresh.calls
-        assert 0x3A4E4 in fresh.calls and 0x3A504 not in fresh.calls
+        assert 0x3A4E4 not in fresh.calls and 0x3A504 not in fresh.calls
         assert all(abs(fresh.r(B + 0x3EE8 + 8 * k, "d") - expected) < 1e-8 for k in range(21))
         assert all(fresh.r(B + 0x7D68 + 2 * k, "h") == -45 for k in range(21))
         assert fresh.rows[-6:] == [-6.02, -45, -6.02, -45, 0, 0] and 999 not in fresh.rows
         assert fresh.r(SYS + 0x2A9, "B") == 33
         print(
-            "T5 mode %d, 10..100 Hz: 63 full-record calls, 21 valid points, cursor -6.02 dB / -45 deg."
+            "T8 mode %d, 10..100 Hz: 63 full-record calls, 21 valid points, cursor -6.02 dB / -45 deg."
             % mode
         )
     p = LF(mod)
@@ -188,16 +188,24 @@ def check_lf():
     old50.run(0x3A300)
     assert old50.records[0][0] == 49
     print("v0.2.7 requested 50 Hz, first generator command 49 Hz.")
-    for lo, hi in [(10, 39), (39, 50), (50, 1000), (10, 20000)]:
+    # The native editor clamps crossing endpoints to equality. The result
+    # is a fixed-frequency measurement, including at the range limits.
+    for lo, hi in [(10, 10), (10, 39), (39, 50), (50, 1000), (10, 20000), (50000000, 50000000)]:
         z = LF(mod)
         z.w(B + 0x54, "III", lo, hi, 20)
-        z.run(0x3A300)
+        if lo == hi:
+            z.w(0x42E554B0 + 0x4C0 + 245 * 8, "d", 1.0)  # neutral gain at 50 MHz
+            z.run(0x37AB8)
+            assert z.rows[-6:] == [-6.02, -45, -6.02, -45, 0, 0]
+            assert math.isclose(z.r(B + 0xAC70, "d"), lo) and z.r(B + 0xAC80, "d") == 0
+        else:
+            z.run(0x3A300)
         actual = [r[0] for r in z.records]
         required = [round(lo * (hi / lo) ** (j / 20)) for j in range(21) for _ in range(3)]
         assert actual == required and actual[0] == lo and actual[-1] == hi
         assert all(abs(z.r(B + 0x3EE8 + 8 * j, "d") - expected) < 1e-8 for j in range(21))
         assert all(z.r(B + 0x7D68 + 2 * j, "h") == -45 for j in range(21))
-        print("T5 %d..%d Hz, 63 generator requests with nearest integer rounding: OK" % (lo, hi))
+        print("T8 %d..%d Hz, 63 generator requests with nearest integer rounding: OK" % (lo, hi))
     p.w(SYS + 0x588, "B", 33)
     p.run(0x3BE78)
     assert p.r(SYS + 0x28, "B") == 1

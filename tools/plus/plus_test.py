@@ -1,4 +1,4 @@
-"""Trace exported T5 ARM functions from the ISO. Run with assertions enabled.
+"""Trace exported T8 ARM functions from the ISO. Run with assertions enabled.
 FAT files, ADC, scope samples, timers and physical generator I/O are virtual.
 """
 
@@ -62,11 +62,11 @@ def rig(files=None, watch=False):
                 (0x5D17C, 0x5D200),
                 (0x5D240, 0x5DC40),
                 (0x5DC80, 0x5DCE0),
-                (0x5EE48, 0x5EE80),
+                (0x5DCE0, 0x5F870),
                 (0x5F870, 0x5FD60),
                 (0x6018C, 0x601A6),
                 (0x606D0, 0x60820),
-                (0x61258, 0x61432),
+                (0x61234, 0x613C2),
                 (0x61964, 0x6196C),
                 (0x61EB8, 0x62534),
                 (0x62588, 0x6258D),
@@ -287,6 +287,14 @@ def meter_reset():
     print("Meter reset: real touch, fresh DC limits, AVG 4, HOLD, REL, STOP and CH2 re-enable OK")
 
 
+def roll_strip(m):
+    # Exit the inner Roll loop after one synthetic strip. Preserve the
+    # branch through roll_start and the stock dispatcher around it.
+    for pc in (0x417E4, 0x3C9F4, 0x1542C, 0x3F910, 0x3F8E0):
+        m.stub(pc, m.service)
+    m.stub(0x49B08, lambda *_: m.w(TOUCH + 21, "B", 1))
+
+
 def trigger():
     m = rig(watch=True)
     m.scene(17)
@@ -359,8 +367,11 @@ def trigger():
     m.w(SYS + 0x28, "B", 1)
     m.w(SYS + 0x27A, "B", 1)
     m.w(SYS + 8, "H", 800)
-    m.stub(0x419CC, m.service)
+    m.stub(0x3C520, lambda *_: m.w(SYS + 0x38, "B", 1))
+    m.stub(0x3BEB4, m.service)
+    roll_strip(m)
     for count, stop in [(799, 0), (800, 1)]:
+        m.w(TOUCH + 21, "B", 0)
         m.w(SYS + 0x700, "I", count)
         m.action("sample_scope")
         assert m.r(SYS + 0x3C, "B") == stop
@@ -409,7 +420,7 @@ def restore():
     m.scene(5)
     m.w(SYS + 0x41, "B", 6)
     m.w(tick, "I", 7100)
-    m.w(GEN0 + 100, "B", 1)
+    m.w(g["gen_enabled"], "I", 1)
     m.w(GEN0, "I", 570)
     m.w(TOUCH + 13, "B", 1)
     m.ui()
@@ -425,7 +436,7 @@ def restore():
     m.ui()
     assert len(m.writes) == 2
     m = rig(m.files)
-    assert m.r(SYS + 0x41, "B") == 6 and m.r(GEN0, "I") == 570 and m.r(GEN0 + 100, "B") == 0
+    assert m.r(SYS + 0x41, "B") == 6 and m.r(GEN0, "I") == 570 and m.r(g["gen_enabled"], "I") == 0
     assert value(m, "rfOff") == 1 and not m.writes
     dup = m.files.copy()
     dup["/T4RUN0.CFG"] = bytes(len(dup["/T4RUN0.CFG"]))
@@ -448,15 +459,14 @@ def bode():
     m.run(0x2A184)
     for a in [0x3EF1C, 0x34454, 0x3CF0C]:
         m.stub(a, m.service)
-    m.w(GEN0 + 100, "B", 1)
+    m.w(g["gen_enabled"], "I", 1)
     m.run(0x3F034)
     m.w(GEN0, "I", 38425)
-    m.w(GEN0 + 100, "B", 0)
     m.w(TOUCH + 4, "hh", 85, 25)
     m.w(TOUCH + 12, "BB", 2, 0)
     m.run(0x55F2C)
     assert (
-        m.events[-2:] == [0x4D18C, 0x3D6AC] and m.r(GEN0, "I") == 1000 and m.r(GEN0 + 100, "B") == 1
+        m.events[-2:] == [0x4D18C, 0x3D6AC] and m.r(GEN0, "I") == 1000 and m.r(g["gen_enabled"], "I") == 1
     )
     print(
         "Bode: real exit gesture restores saved GEN state and calls hardware apply before redraw OK"
@@ -485,7 +495,7 @@ def external():
         m.wizardTap(600, 191)
         and m.wizardTap(819, 281)
         and stage(m) == 2
-        and m.r(GEN0 + 100, "B") == 1
+        and m.r(g["gen_enabled"], "I") == 1
     )
     assert m.wizardTap(744, 287) and value(m, "issue") == 2
     entry(m, 1030)
@@ -496,7 +506,7 @@ def external():
     assert (
         stage(m) == 5
         and value(m, "armed") == 0
-        and m.r(GEN0 + 100, "B") == 0
+        and m.r(g["gen_enabled"], "I") == 0
         and m.r(GEN0, "I") == 1000
     )
     assert m.writes == ["/T4GEN1.CAL"] and value(m, "live") == 3
@@ -532,21 +542,48 @@ def external():
     )
 
 
-def capture(m, dc=0, square=0):
-    fullscale = 1000 if square >= 50 else 50
-    n = 64
-    samples = [
-        251 * 64 + round((square if i % 16 < 8 else -square) * 4032 / fullscale) for i in range(n)
-    ]
-    m.signals([samples, samples])
-    for k in [0, 1]:
-        m.w(SYS + 0x9B8 + 96 * k, "q", dc * 1000)
-        m.w(SYS + 0x9D8 + 96 * k, "q", 1000000 if square else 0)
-        m.w(SYS + 0x50 + 192 * k, "Q", fullscale * 1000)
-    for j in range(5):
+def gen_pair(m, dc1, dc2, peak1=0, peak2=0, *, fine=False, frames=5, vavg=None):
+    """Fresh paired Q6 records, optionally with separate stock Vavg readings, in mV."""
+    gain = m.r(SYS + 0x41, "B")
+    assert gain in ((9, 10, 11) if fine else (4,))
+    div = (5 << (11 - gain)) if fine else 1000
+    ydiv = m.r(SYS + 0x20, "H")
+    assert ydiv == 63
+    channels = []
+    for k, (dc, peak) in enumerate(((dc1, peak1), (dc2, peak2))):
+        assert m.r(SYS + 0x41 + 196 * k, "B") == gain
+        zero = m.r(SYS + 0x60 + 192 * k, "I")
+        assert zero == 251
+        levels = [zero * 64 + round(mv * ydiv * 64 / div) for mv in (dc + peak, dc - peak)]
+        channels.append([levels[(i // 8) % 2] for i in range(64)])
+        m.w(SYS + 0x50 + 192 * k, "Q", div * 1000)
+        m.w(SYS + 0x9B8 + 96 * k, "q", (dc if vavg is None else vavg[k]) * 1000)
+        m.w(SYS + 0x9D0 + 96 * k, "Q", 2 * peak * 1000)
+        m.w(SYS + 0x9D8 + 96 * k, "q", 1000000 if peak else 0)
+    for _ in range(frames):
+        m.signals(channels)
         m.w(tick, "I", m.r(tick, "I") + 250)
-        m.w(FRAME, "I", m.r(FRAME, "I") + 1)
         m.ui()
+
+
+def paired_coarse(m, bias1, bias2):
+    # A real +5 mV GEN offset and (+5, -6) mV input offsets give +10/-1 mV.
+    # The source offset must survive the channel-agreement check.
+    for dc, ac in ((0, 0), (-1000, 0), (1000, 0), (0, 1000), (0, 1000), (-750, 0), (750, 0)):
+        assert stage(m) == 2 and m.r(GEN0 + 8, "i") == dc
+        gen_pair(m, dc + 5 + bias1, dc + 5 + bias2, ac, ac)
+    assert stage(m) == 4 and -6 <= m.r(p["live"] + 8, "i") <= -4
+    for dc, ac in ((500, 0), (0, 500), (0, 500)):
+        gen_pair(m, dc + bias1, dc + bias2, ac, ac)
+    assert stage(m) == 4 and value(m, "step") == 3
+
+
+def paired_fine(m):
+    # The two inputs agree on the fine range. Never carry the coarse bias here.
+    gen_pair(m, 0, 0, fine=True)
+    for _ in range(2):
+        gen_pair(m, 0, 0, 10, 10, fine=True)
+    assert stage(m) == 5 and value(m, "live") == 5 and not value(m, "armed")
 
 
 def automatic():
@@ -556,39 +593,23 @@ def automatic():
         m.wizardTap(550, 96)
     assert value(m, "inputMode") == 2
     m.wizardTap(420, 232)
-    assert stage(m) == 6 and m.r(GEN0 + 100, "B") == 0
-    for _ in range(3):
-        capture(m)
+    assert stage(m) == 6 and m.r(g["gen_enabled"], "I") == 0
+    gen_pair(m, 5, -6)
+    for _ in range(2):
+        gen_pair(m, 0, 0, fine=True)
     assert stage(m) == 7 and m.writes == ["/T4Z121.CAL"]
+    assert struct.unpack_from("<i", m.files["/T4Z121.CAL"], 12)[0] == 5
     m.wizardTap(408, 194)
     m.wizardTap(810, 278)
     assert value(m, "zeroUsed") == 1 and value(m, "armed")
-    for dc, ac in [
-        (-1000, 0),
-        (0, 0),
-        (1000, 0),
-        (0, 1000),
-        (0, 1000),
-        (-750, 0),
-        (750, 0),
-        (500, 0),
-        (0, 500),
-        (0, 500),
-        (0, 0),
-        (0, 10),
-        (0, 10),
-    ]:
-        capture(m, dc, ac)
-    assert stage(m) == 5 and value(m, "live") == 5 and not value(m, "armed"), (
-        stage(m),
-        value(m, "step"),
-        value(m, "issue"),
-    )
+    paired_coarse(m, 5, -6)
+    paired_fine(m)
     assert (
         m.writes == ["/T4Z121.CAL", "/T4GEN1.CAL"]
         and m.r(SYS + 0x588, "B") == 26
-        and m.r(GEN0 + 100, "B") == 0
+        and m.r(g["gen_enabled"], "I") == 0
     )
+    assert value(rig(m.files.copy()), "live") == 5
     v = rig()
     wizard(v)
     v.wizardTap(550, 96)
@@ -597,16 +618,142 @@ def automatic():
     v.wizardTap(812, 272)
     v.w(tick, "I", 15000)
     v.ui()
-    assert stage(v) == 8 and not value(v, "armed") and v.r(GEN0 + 100, "B") == 0
+    assert stage(v) == 8 and not value(v, "armed") and v.r(g["gen_enabled"], "I") == 0
     v.wizardTap(410, 213)
     assert value(v, "inputMode") == 0 and stage(v) == 9 and not value(v, "armed")
     v.wizardTap(812, 272)
     assert value(v, "armed")
     v.wizardTap(880, 24)
-    assert not value(v, "armed") and not stage(v) and not v.writes and v.r(GEN0 + 100, "B") == 0
+    assert not value(v, "armed") and not stage(v) and not v.writes and v.r(g["gen_enabled"], "I") == 0
     print(
         "GEN: automatic zero and CH1+CH2 fit/verify, timeout, fallback to one channel and exit restore OK"
     )
+
+
+def gen_record(source, gain, bias, ac_gain=1000000):
+    body = struct.pack("<III5i", 0x31434750, 1, zlib.crc32(bytes(12)), source, gain, bias, ac_gain, 0)
+    return body + struct.pack("<I", zlib.crc32(body))
+
+
+def paired_headroom():
+    # +5 mV source, +16/+5 mV on the coarse range only. After the DC
+    # retry the AC centre is still -11 mV. A -21 mV plateau must fit.
+    m = rig()
+    m.w(SYS + 0x27E, "H", 293)
+    wizard(m)
+    for _ in range(2):
+        m.wizardTap(550, 96)
+    assert m.wizardTap(408, 194) and stage(m) == 9
+    m.ui()
+    m.screen("auto-gen-confirm")
+    assert m.wizardTap(810, 278)
+    for dc, ac in ((0, 0), (-1000, 0), (1000, 0), (0, 1000), (0, 1000), (-750, 0), (750, 0)):
+        gen_pair(m, dc + 21, dc + 10, ac, ac)
+    assert m.r(p["live"] + 8, "i") == -16 and value(m, "pairZero", "i") == 11
+    for dc, ac in ((500, 0), (0, 500), (0, 500)):
+        gen_pair(m, dc + 5, dc - 6, ac, ac)
+    assert value(m, "fineGain") == 10
+    gen_pair(m, -11, -11, fine=True)
+    gen_pair(m, 0, 0, fine=True)
+    gen_pair(m, -11, -11, 10, 10, fine=True, frames=1)
+    assert m.r(SYS + 0x27E, "H") in (181, 182) and not value(m, "stable")
+    for _ in range(2):
+        gen_pair(m, -11, -11, 10, 10, fine=True)
+    assert value(m, "acRetries") == 1 and not m.writes
+    assert m.r(SYS + 0x27E, "H") == 251
+    for dc, ac in ((500, 0), (0, 500), (0, 500)):
+        gen_pair(m, dc + 16, dc + 5, ac, ac)
+    paired_fine(m)
+    assert m.r(SYS + 0x27E, "H") == 293
+    assert m.r(p["live"] + 8, "i") == -5 and m.r(p["live"] + 16, "i") == 0
+    m.ui()
+    m.screen("auto-gen-dual")
+    print("GEN: 11 mV range shift, 20 mVpp headroom and independent DC/AC retries OK")
+
+
+def paired_legacy_zero():
+    # Both files contain the same 3 mV zero. Source 4 uses stock Vavg,
+    # source 5 uses the paired Q6 mean. Exercise the file reader on boot.
+    for source, corrected in ((4, 7), (5, 1)):
+        files = {"/T4Z121.CAL": gen_record(source, 11, 3)}
+        m = rig(files.copy())
+        wizard(m)
+        for _ in range(2):
+            m.wizardTap(550, 96)
+        assert m.wizardTap(408, 194) and m.wizardTap(810, 278)
+        assert value(m, "zeroUsed") == 1
+        gen_pair(m, 4, 4, vavg=(9, 11))
+        assert value(m, "step") == 1 and m.r(p["before"] + 4, "i") == corrected
+        assert m.wizardTap(880, 24) and not m.writes and m.files == files
+    print("GEN: legacy paired zero uses Vavg, new paired zero uses Q6 OK")
+
+
+def paired_errors():
+    old = gen_record(1, 968992, -4, 1001502)
+    files = {"/T4GEN1.CAL": old}
+    m = rig(files.copy())
+
+    def unchanged():
+        assert m.mem.mem_read(p["live"], 20) == old[12:-4]
+        assert m.files == files and not m.writes
+
+    unchanged()
+    wizard(m)
+    for _ in range(2):
+        m.wizardTap(550, 96)
+
+    def begin():
+        assert m.wizardTap(408, 194) and m.wizardTap(810, 278)
+        assert value(m, "inputMode") == 2 and not value(m, "zeroUsed")
+
+    def reject(*pair, **options):
+        step = value(m, "step")
+        gen_pair(m, *pair, **options)
+        if stage(m) != 8:
+            # A rejected point may wait for a better frame until the timeout.
+            assert value(m, "step") == step
+            m.w(tick, "I", m.r(tick, "I") + 8001)
+            m.ui()
+        assert stage(m) == 8 and not value(m, "armed")
+        unchanged()
+        assert not m.r(g["gen_enabled"], "I") and m.wizardTap(880, 24)
+        wizard(m)
+
+    begin()
+    reject(10, -7)  # initial difference exceeds 16 mV
+    begin()
+    gen_pair(m, 0, 0)
+    gen_pair(m, -100, -100)
+    assert value(m, "step") == 2
+    reject(100, 100)  # two physical 10x probes agree but report only 200 mV span
+    begin()
+    for delta in (-6, 6, -6, 6):
+        gen_pair(m, delta, -delta, frames=1)
+    reject(0, 0, frames=1)  # perfectly stable sum conceals a 12 mV spread on each input
+    begin()
+    m.w(SYS + 0x104, "B", 1)  # CH2 probe setting changed during acquisition
+    gen_pair(m, 0, 0, frames=1)
+    assert value(m, "validInputs") == 1 and not value(m, "stable")
+    reject(0, 0)
+    for ch2 in (0, -987):  # missing CH2, then drift hidden by a small raw difference
+        begin()
+        gen_pair(m, 10, -1)
+        reject(-990, ch2)
+    begin()
+    paired_coarse(m, 5, -6)
+    reject(5, -6, fine=True)  # a fresh 11 mV difference is unacceptable here
+
+    begin()
+    gen_pair(m, 10, -1)
+    assert m.wizardTap(880, 24) and not value(m, "armed")
+    unchanged()
+    wizard(m)
+    begin()
+    paired_coarse(m, -6, 5)
+    paired_fine(m)
+    assert m.writes == ["/T4GEN0.CAL"] and m.files["/T4GEN1.CAL"] == old
+    assert value(rig(m.files.copy()), "live") == 5
+    print("GEN: paired offsets, disconnection, drift, fine limits, cancel and reversed bias OK")
 
 
 def syscal():
@@ -659,7 +806,7 @@ def syscal():
 
 
 if __name__ == "__main__":
-    print("T5 SHA256", sha(block))
+    print("T8 SHA256", sha(block))
     for check in (
         loader,
         meter,
@@ -670,7 +817,10 @@ if __name__ == "__main__":
         bode,
         external,
         automatic,
+        paired_headroom,
+        paired_legacy_zero,
+        paired_errors,
         syscal,
     ):
         check()
-    print("All T5 emulator checks passed. No physical peripheral was exercised.")
+    print("All T8 emulator checks passed. No physical peripheral was exercised.")

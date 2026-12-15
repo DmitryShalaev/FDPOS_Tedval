@@ -122,7 +122,8 @@ async function run() {
     const map = await fs.readFile(path.join(project, "build/math/math.map"), "utf8");
     const symbol = map.match(/^\s*(0x[0-9a-f]+)\s+math_marker_gesture$/m);
     assert.ok(symbol, "Missing Thumb gesture entry in the linker map");
-    const math = await markerFrames(browser, path.join(project, `build/math/${modName}.iso`), Number(symbol[1]) | 1);
+    const iso = process.argv.includes("--plus") ? "build/plus/DPOS350P_Plus_T8.iso" : `build/math/${modName}.iso`;
+    const math = await markerFrames(browser, path.join(project, iso), Number(symbol[1]) | 1);
     assert.equal(math.length, stock.length);
     for (const field of ["crc", "font", "colour"]) {
       const bad = stock.filter((row, i) => row[field] !== math[i][field]);

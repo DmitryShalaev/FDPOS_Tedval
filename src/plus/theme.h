@@ -13,8 +13,9 @@
 #define RGB(c) ((void (*)(unsigned))0x4002ea38u)(c)
 #define FACE(p) ((void (*)(unsigned))0x4002ccccu)(p)
 #define GAP(n) ((void (*)(unsigned))0x4002dc40u)(n)
-#define FG 0xeeeeee
-#define INACTIVE 0xaaaaaa
+/* FNIRSI's initialized menu palette, SYS + 0x3dd550. */
+#define FG 0xdddddd
+#define INACTIVE 0x999999
 #define PANEL 0x222222
 #define KEY 0x444444
 #define PICK 0x0088ff
@@ -51,8 +52,9 @@ static void at(int x, int y, unsigned col, const char *s)
 static void lineText(int x, int y, unsigned col, const char *s)
 {
     FACE(FONT14);
-    GAP(2);
-    at(x, y, col, s);
+    GAP(1);
+    RGB(col);
+    ((void (*)(int, int, const char *, int, int, int))0x4002d0d4)(x, y, s, 1, 2, 0);
 }
 static void mid(int x, int y, int w, int h, unsigned col, const char *s, int large)
 {
@@ -76,7 +78,7 @@ static void mid(int x, int y, int w, int h, unsigned col, const char *s, int lar
 static void key(int x, int y, int w, int h, const char *s, int active)
 {
     fill(x, y, w, h, active ? PICK : KEY);
-    mid(x, y, w, h, active ? 0 : FG, s, 0);
+    mid(x, y, w, h, active ? 0 : INACTIVE, s, 0);
 }
 static int numstr(char *out, int n, int dp, int plus)
 {

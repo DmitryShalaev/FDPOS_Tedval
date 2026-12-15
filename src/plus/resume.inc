@@ -4,7 +4,8 @@ typedef struct {
     unsigned magic, seq;
     unsigned enabled;
     unsigned char ch[2][5], tb, bits, mode, slope, source, wave, display;
-    unsigned short level, zero[2], zoom[2];
+    unsigned short level;
+    int16_t zero[2], zoom[2]; /* Signed positions may lie above/below the grid. */
     int hz, amp, off, duty;
     uint64_t pan;
     unsigned check;
@@ -18,16 +19,9 @@ static unsigned setupCRC(const Resume *v)
 {
     return crc(v, __builtin_offsetof(Resume, check));
 }
-__attribute__((noinline)) static int setupDisk(int slot, Resume *r, int wr)
+static int setupDisk(int slot, Resume *r, int wr)
 {
-    unsigned file[256], done = 0;
-    int (*open)(void *, const char *, int) = (void *)0x40059b8c;
-    int (*io)(void *, void *, unsigned, unsigned *) = (void *)(wr ? 0x4005a1d4 : 0x40059f7c);
-    int (*close)(void *) = (void *)0x4005a694;
-    if (open(file, slot ? "/T4RUN1.CFG" : "/T4RUN0.CFG", wr ? 10 : 1))
-        return 0;
-    int e = io(file, r, sizeof *r, &done);
-    return close(file) == 0 && !e && done == sizeof *r;
+    return disk(8 + slot, r, sizeof *r, wr);
 }
 static void captureSetup(Resume *v)
 {
@@ -35,8 +29,8 @@ static void captureSetup(Resume *v)
         unsigned b = k ? 0x102 : 0x3e;
         for (unsigned j = 0; j < 5; j++)
             v->ch[k][j] = S(uint8_t, b + (j == 4 ? 8 : j));
-        v->zero[k] = S(unsigned, k ? 0x120 : 0x60);
-        v->zoom[k] = S(unsigned, k ? 0x1a0 : 0xe0);
+        v->zero[k] = S(int, k ? 0x120 : 0x60);
+        v->zoom[k] = S(int, k ? 0x1a0 : 0xe0);
     }
     v->tb = S(uint8_t, 0x588);
     v->bits = S(uint8_t, 0x660);
@@ -58,8 +52,8 @@ static void applySetup(const Resume *v)
         unsigned b = k ? 0x102 : 0x3e;
         for (unsigned j = 0; j < 5; j++)
             S(uint8_t, b + (j == 4 ? 8 : j)) = v->ch[k][j];
-        S(unsigned, k ? 0x120 : 0x60) = v->zero[k];
-        S(unsigned, k ? 0x1a0 : 0xe0) = v->zoom[k];
+        S(int, k ? 0x120 : 0x60) = v->zero[k];
+        S(int, k ? 0x1a0 : 0xe0) = v->zoom[k];
     }
     S(uint8_t, 0x660) = v->bits;
     S(uint8_t, 0x27a) = v->mode;
@@ -69,7 +63,7 @@ static void applySetup(const Resume *v)
     S(uint64_t, 0x570) = v->pan;
     S(uint16_t, 0x27e) = v->level;
     rfOff = v->display & 1;
-    G(uint8_t, 100) = 0; /* Do not energize a load on power up. */
+    gen_enabled = 0;
     G(uint8_t, -2) = v->wave;
     G(int, 0) = v->hz;
     G(int, 4) = v->amp;
@@ -81,10 +75,27 @@ static void applySetup(const Resume *v)
     PROC(0x4003d6e4)();
     S(uint64_t, 0x570) = v->pan;
 }
-static int validSetup(Resume *v)
+static int validSetup(const Resume *v)
 {
+    /* Check indexes before passing any to the stock range and timing tables. */
+    for (int k = 0; k < 2; k++) {
+        const uint8_t *ch = v->ch[k];
+        if (ch[0] > 1 || ch[1] > 1 || ch[2] > 2 || ch[3] >= S(uint8_t, 0x1ba) || ch[4] > 2)
+            return 0;
+    }
     return v->display <= 3 && v->enabled <= 1 && v->wave <= 14 && v->source <= 1 && v->mode <= 2 &&
-           v->magic == 0x34525350 && v->check == setupCRC(v);
+           v->slope <= 1 && v->bits <= 8 && v->tb >= S(uint8_t, 0x2a8) &&
+           v->tb <= S(uint8_t, 0x2a7) && v->hz >= 0 && v->hz <= G(int, 24) &&
+           v->amp >= 0 && v->amp <= G(int, 28) && v->off >= -G(int, 32) && v->off <= G(int, 32) &&
+           v->duty >= 1 && v->duty <= G(int, 36) && v->magic == 0x34525350 && v->check == setupCRC(v);
+}
+static int sameSetup(const Resume *v)
+{
+    const uint8_t *a = (const uint8_t *)v, *b = (const uint8_t *)&lastSetup;
+    for (unsigned i = 0; i < __builtin_offsetof(Resume, check); i++)
+        if (a[i] != b[i])
+            return 0;
+    return 1;
 }
 static void resumePoll(int shutdown)
 {
@@ -96,8 +107,10 @@ static void resumePoll(int shutdown)
     unsigned menu = R(uint8_t, 0x42e68bcf);
     if (menu && (menu < 13 || menu > 18))
         return;
+    if (resumeReady && !resumeOn)
+        return;
     unsigned now = R(unsigned, 0x42e68cd8);
-    Resume v = {0}, other = {0};
+    Resume v, other;
     if (!resumeReady) {
         if (shutdown)
             return;
@@ -117,8 +130,6 @@ static void resumePoll(int shutdown)
         resumeReady = 1;
         return;
     }
-    if (!resumeOn)
-        return;
     /* Sample only after the operator releases the control. Do not write during a drag. */
     if ((TW(12) == 1 || TW(13)) && !shutdown)
         return;
@@ -126,16 +137,17 @@ static void resumePoll(int shutdown)
         return;
     if (!shutdown && wroteThisBoot && now - lastWrite < 1000)
         return;
+    v = (Resume){0};
     v.magic = 0x34525350;
     v.enabled = resumeOn;
     v.seq = lastSetup.seq;
     captureSetup(&v);
-    if (haveSetup && setupCRC(&v) == lastSetup.check)
+    if (haveSetup && sameSetup(&v))
         return;
     v.seq++;
     v.check = setupCRC(&v);
-    if (setupDisk(v.seq & 1, &v, 1) && setupDisk(v.seq & 1, &other, 0) && validSetup(&other) &&
-        other.check == v.check) {
+    if (validSetup(&v) && setupDisk(v.seq & 1, &v, 1) && setupDisk(v.seq & 1, &other, 0) &&
+        validSetup(&other) && other.check == v.check) {
         lastSetup = v;
         haveSetup = 1;
         retryLater = 0;
