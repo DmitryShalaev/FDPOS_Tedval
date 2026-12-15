@@ -73,7 +73,10 @@ traceHidden(channel) {
 // An absent column uses -1. X is relative to the stock plot origin, Y is
 // the actual LCD row. Allocate only for traces drawn in the current frame.
 traceColumns(trace, width) {
-  const ranges = new Int16Array(width * 2).fill(-1);
+  this.traceBuffers ??= [];
+  let ranges = this.traceBuffers[trace];
+  if (ranges?.length !== width * 2) ranges = this.traceBuffers[trace] = new Int16Array(width * 2);
+  ranges.fill(-1);
   this.drawnTraces[trace] = ranges;
   return ranges;
 }
@@ -99,10 +102,15 @@ bindTracePicking() {
       const split = c.read(SYS + 0x2aa, 1);
       if (ranges && (!split || (pane ? y >= divider : y <= divider))) {
         const left = Math.max(1, x - radius), right = Math.min(ranges.length / 2 - 1, x + radius);
+        let nearest = Infinity;
         for (let i = left; i <= right; ++i) {
           const low = ranges[2*i], high = ranges[2*i+1];
-          if (low >= 0) distance = Math.min(distance, Math.floor(Math.hypot(i-x, Math.max(low-y, y-high, 0))));
+          if (low < 0) continue;
+          const dx = i - x, dy = Math.max(low - y, y - high, 0);
+          nearest = Math.min(nearest, dx * dx + dy * dy);
+          if (!nearest) break;
         }
+        if (nearest !== Infinity) distance = Math.floor(Math.sqrt(nearest));
       }
       c.write(drag + 0x38 + 4*trace, distance);
     });

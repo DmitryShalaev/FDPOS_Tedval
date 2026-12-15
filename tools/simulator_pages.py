@@ -44,7 +44,7 @@ def release_image(row):
     version, name = row["version"], row["file"]
     if name != "FDPOS_Tedval_" + version.replace(".", "_") + ".iso":
         raise ValueError(f"Unexpected image name for {version}")
-    candidates = [ROOT / "testing" / version / name, ROOT / "build/math/flash" / name]
+    candidates = [ROOT / "build/math/flash" / name, ROOT / "local/plus" / name]
     cached = next((p for p in candidates if p.is_file()), None)
     data = cached.read_bytes() if cached else download(f"{RELEASES}/{version}/{name}")
     if f"{zlib.crc32(data):08X}" != row["crc32"]:

@@ -1,7 +1,8 @@
-// Exercise stock, v0.1.15, v0.1.16 and current ARM images against the same SPI sectors.
+// Exercise the stock and current ARM images, including replay of legacy SPI sectors.
 // Only the flash transport and unrelated calibration/hardware work are replaced.
 "use strict";
 const assert = require("node:assert/strict");
+const {createHash} = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -285,22 +286,32 @@ for (const [label, ids] of [
     assert.deepEqual(getMath(mod.cpu),profiles[selected-1],label);
 }
 mod.flash.set(address,saved);
-const previous = newBoard(read("testing/v0.1.16/FDPOS_Tedval_v0_1_16.iso"), new Map(mod.flash));
-useSlot(previous.cpu, readSlot, selected);
-checkPhysical(previous.cpu,originals,"v0.1.16 reads current slot");
+
+// Captured by loading slot 2 above and saving it with each legacy ARM writer.
+// Replay only the changed bytes. The archived full-sector hashes also guard
+// the unchanged stock fields and the stale data in the shared SPI scratch page.
+function legacySector(offset, hex, sha256) {
+    const record = Buffer.from(saved);
+    Buffer.from(hex, "hex").copy(record, offset);
+    assert.equal(createHash("sha256").update(record).digest("hex"), sha256,
+        "Legacy replay no longer matches the original 4096-byte sector");
+    return record;
+}
+
+// v0.1.16 changed four signed big-endian physical IDs at offset 70.
+// It retained the label and FDMC and did not know about the order extension.
 const legacyList = [-7,6,-3,2];
-writePhysical(previous.cpu,legacyList);
-useSlot(previous.cpu,saveSlot,selected);
-const v16Save = previous.flash.get(address);
-assert.deepEqual(v16Save.subarray(labelOffset),saved.subarray(labelOffset));
-assert.deepEqual(v16Save.subarray(orderOffset,labelOffset),saved.subarray(orderOffset,labelOffset),
-    "Legacy writer should carry stale scratch data for this test");
+const v16Save = legacySector(70, "fff90006fffd0002",
+    "0c062ab72e92d4008ffd76b113f65fc6b4ef2ee95c1579dc4b2ee571759f1e18");
 for (const clean of [false,true]) {
     const record = Buffer.from(v16Save);
     if (clean) record.fill(0,orderOffset,labelOffset);
     mod.flash.set(address,record);
+    setMath(mod.cpu,profiles[0]);
+    setNative(mod.cpu,5);
     useSlot(mod.cpu,readSlot,selected);
     assert.deepEqual(getMath(mod.cpu),profiles[selected-1]);
+    assert.deepEqual(getNative(mod.cpu),native[selected-1]);
     checkOrder(mod.cpu,legacyList, clean ? "legacy v0.1.16" : "stale v0.1.16");
 }
 mod.flash.set(address,saved);
@@ -327,23 +338,26 @@ for (const [label, change] of [
 }
 mod.flash.set(address,saved);
 
-// v0.1.15 validates the original FDMC block and ignores the new label.
-// A legacy save to another slot may carry a stale copy of the label bytes.
-const old = newBoard(read("testing/v0.1.15/FDPOS_Tedval_v0_1_15.iso"), new Map(mod.flash));
-useSlot(old.cpu,readSlot,selected);
-useSlot(old.cpu,saveSlot,selected);
-assert.deepEqual(old.flash.get(address).subarray(extensionOffset),saved.subarray(extensionOffset),
-    "v0.1.15 must preserve every FDMC setting");
-useSlot(old.cpu,saveSlot,4);
-assert.deepEqual(old.flash.get(slotAddress(4)).subarray(labelOffset,extensionOffset),
-    saved.subarray(labelOffset,extensionOffset),"The old slot writer actually carried stale label bytes");
+// v0.1.15 reproduced this FDMC on a same-slot save. Saving to slot 4
+// changed only the slot ID and FDMC checksum, carrying slot 2's stale
+// label and order guards into slot 4. Also test a clean legacy scratch page.
+assert.equal(saved.subarray(extensionOffset).toString("hex"), "46444d4301021b0869010000dd2b07b7");
+const v15Save = legacySector(extensionOffset, "46444d4301041b08690100008b38ea14",
+    "33c8464b963de1c4cd13cd99a59822440020d5c187422bf12784dcb0d75ac271");
 const savedFour = mod.flash.get(slotAddress(4));
-mod.flash.set(slotAddress(4),old.flash.get(slotAddress(4)));
-useSlot(mod.cpu,readSlot,4);
-assert.deepEqual(getMath(mod.cpu),fallback,"Ignore a stale label after a v0.1.15 save into a different slot");
-assert.deepEqual(getNative(mod.cpu),native[selected - 1]);
+for (const clean of [false,true]) {
+    const record = Buffer.from(v15Save);
+    if (clean) record.fill(0,orderOffset,extensionOffset);
+    mod.flash.set(slotAddress(4),record);
+    setMath(mod.cpu,profiles[0]);
+    setNative(mod.cpu,5);
+    useSlot(mod.cpu,readSlot,4);
+    assert.deepEqual(getMath(mod.cpu),fallback,"v0.1.15 settings should default to label A");
+    assert.deepEqual(getNative(mod.cpu),native[selected-1]);
+    checkOrder(mod.cpu,physical(originals),clean ? "legacy v0.1.15" : "stale v0.1.15");
+}
 mod.flash.set(slotAddress(4),savedFour);
-console.log("PASS All five label styles, isolated label fallback and v0.1.15 downgrade and reload.");
+console.log("PASS All five label styles, isolated label fallback and v0.1.15 sector replay.");
 for (const [label, mutate] of [
     ["factory tail", record => record.fill(0xff)],
     ["old scratch data", record => record.fill(0xa6)],

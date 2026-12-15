@@ -10,27 +10,44 @@ class ProjectSD {
   async open() {
     // A worker survives the instrument Reset; IndexedDB also survives a page reload.
     if (this.opened) return;
-    this.opened = true;
+    this.opening ??= this.readCard();
     try {
-      this.db = await new Promise((resolve, reject) => {
+      await this.opening;
+      this.opened = true;
+    } finally { this.opening = null; }
+  }
+  async readCard() {
+    let db;
+    try {
+      db = await new Promise((resolve, reject) => {
         const request = indexedDB.open('FDPOS_Tedval.20250619.SD', 1);
         request.onupgradeneeded = () => request.result.createObjectStore('sectors');
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       });
     } catch { return; } // Restricted browser: the card remains usable for this session.
-    await new Promise((resolve, reject) => {
-      const tx = this.db.transaction('sectors');
-      const request = tx.objectStore('sectors').openCursor();
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) return;
-        this.sectors.set(cursor.key, cursor.value);
-        cursor.continue();
-      };
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error);
-    });
+    // A failed cursor must not leave a partially read card mounted. In
+    // particular, Reset must never format an empty, failed snapshot.
+    const sectors = new Map();
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('sectors');
+        const request = tx.objectStore('sectors').openCursor();
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          sectors.set(cursor.key, cursor.value);
+          cursor.continue();
+        };
+        tx.oncomplete = resolve;
+        tx.onabort = tx.onerror = () => reject(tx.error || Error('Virtual SD read failed'));
+      });
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    this.sectors = sectors;
+    this.db = db;
   }
   transfer(cpu, write) {
     const [drive, pointer, start, count] = cpu.r;
@@ -50,22 +67,28 @@ class ProjectSD {
     return 0;
   }
   async commit() {
+    while (this.writing) await this.writing;
     if (!this.pending.size) return;
+    // transfer() replaces each changed block. Keep newer writes pending
+    // while IndexedDB commits this exact batch of immutable blocks.
+    const batch = this.db ? new Map(this.pending) : this.pending;
     if (this.db) {
-      await new Promise((resolve, reject) => {
+      this.writing = new Promise((resolve, reject) => {
         const tx = this.db.transaction('sectors','readwrite');
         const store = tx.objectStore('sectors');
-        for (const [sector, block] of this.pending) {
+        for (const [sector, block] of batch) {
           if (block) store.put(block,sector); else store.delete(sector);
         }
         tx.oncomplete = resolve;
         tx.onabort = tx.onerror = () => reject(tx.error || Error('Virtual SD write failed'));
       });
+      try { await this.writing; }
+      finally { this.writing = null; }
     }
-    for (const [sector, block] of this.pending) {
+    for (const [sector, block] of batch) {
       if (block) this.sectors.set(sector,block); else this.sectors.delete(sector);
+      if (this.pending.get(sector) === block) this.pending.delete(sector);
     }
-    this.pending.clear();
   }
   async mount(panel) {
     await this.open();

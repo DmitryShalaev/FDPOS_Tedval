@@ -1,0 +1,48 @@
+/* Keep the original dark panel and the CH1 / CH2 legend colors. */
+#status, #diag, #activeIso { overflow-wrap: anywhere }
+.panel summary { padding: 6px 0 }
+.panel input:disabled, .panel select:disabled {
+  background: #192127;
+  color: #94a1a7;
+  border-color: #303b43;
+  cursor: not-allowed;
+}
+.panel input:user-invalid { border-color: #ff9a6f }
+.fields { grid-template-columns: repeat(auto-fit, minmax(min(345px, 100%), 1fr)) }
+.fields fieldset { min-width: 0 }
+.grid { grid-template-columns: minmax(105px, 1fr) minmax(195px, 1.4fr) }
+.grid input, .grid select, #wiring .inline > * { min-width: 0; width: 100% }
+#wiring .inline {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 1fr;
+  grid-template-rows: auto auto;
+  grid-auto-flow: column;
+  align-items: end;
+  gap: 5px 14px;
+}
+.signal-actions { display: flex; justify-content: flex-end; align-items: center; gap: 10px }
+.signal-actions button { min-width: 120px; border-color: #829335; color: #d5e760 }
+.signal-actions button:enabled:hover { background: #3a4526 }
+#wiringState { color: #acb8bd; font-size: 14px }
+#wiringState[data-text=applied] { color: #c5d84b }
+#wiringState[data-text=rejected] { color: #ffc07c }
+#screen { display: grid; grid-template-columns: minmax(0, 1fr) }
+#screen canvas { grid-area: 1 / 1 }
+#preview { pointer-events: none; image-rendering: auto }
+#preview[hidden] { display: none }
+#screen:fullscreen { height: 100dvh; grid-template-rows: 44px 1fr }
+#screen:fullscreen canvas { grid-row: 2; width: min(100vw, calc((100dvh - 44px) * 1022 / 600)) }
+#exitFull { justify-self: end; margin-right: 8px; padding: 4px 10px; font-size: 14px }
+
+/* Preserve thin horizontal and vertical traces at fractional zoom. */
+@media (max-width: 1080px), (max-height: 768px) {
+  .lcd canvas { image-rendering: auto }
+}
+@media (max-width: 720px) {
+  .panel button, .panel select, .panel input, .bar :is(select, button) { min-height: 36px }
+  #wiring .inline { grid-template-columns: minmax(110px, 1fr) 1.5fr; grid-auto-flow: row; align-items: center }
+}
+@media (max-width: 380px) {
+  .grid { grid-template-columns: minmax(105px, 1fr) minmax(100px, 1.2fr) }
+  .grid :is(select,label[for^=wave],label[for^=route]) { grid-column: 1 / -1 }
+}

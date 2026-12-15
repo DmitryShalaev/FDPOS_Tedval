@@ -86,6 +86,33 @@ def render(source, iso, filename, symbols):
       return;
     }
 """ + multiply)
+    # ICIALLU ignores the source register. R21 recognizes only Rt = r0,
+    # while the Plus compiler also uses r4. Guest code runs without an I-cache.
+    text = replace_once(text, "if(w===0xee070f15)return;",
+                        "if((w&0x0fff0fff)===0x0e070f15)return;")
+    # Thumb-2 BIC (modified immediate) shares the existing immediate
+    # expansion and carry rules with EOR. Math uses it to align Q12 samples.
+    text = replace_once(text, "if(f===0xf080 || f===0xf1c0",
+                        "if(f===0xf020 || f===0xf080 || f===0xf1c0")
+    text = replace_once(text, "if(f===0xf080){const result=r[n]^val;",
+                        "if(f===0xf020||f===0xf080){const result=f===0xf020?r[n]&~val:r[n]^val;")
+    # BFI/BFC clear or replace an inclusive bit field, preserving both ends.
+    extract = "    if((h&0xfff0)===0xf3c0){"
+    text = replace_once(text, extract, """    if((h&0xfff0)===0xf360 && !(j&0x8020)){
+      const lo=(j>>>12&7)*4+(j>>>6&3),hi=j&31;
+      if(hi<lo)this.fail("Invalid Thumb bitfield");
+      const mask=(0xffffffff>>>(31-hi))&(-1<<lo);
+      r[d]=(r[d]&~mask)|(((n===15?0:r[n])<<lo)&mask);return;
+    }
+""" + extract)
+    # Transfer VFP comparison flags to APSR (VMRS), then implement the
+    # unary double operations used by the interpolated voltage statistics.
+    unary = "      if((h&0xffbf)===0xeeb0 && sub===0x0bc0)"
+    text = replace_once(text, unary, """      if(h===0xeef1 && j===0xfa10){Object.assign(this,this.vflags);return;}
+      if((h&0xffbf)===0xeeb0 && sub===0x0b40){this.vd[vd]=this.vd[vm];return;}
+      if((h&0xffbf)===0xeeb1 && sub===0x0b40){this.vd[vd]=-this.vd[vm];return;}
+      if((h&0xffbf)===0xeeb1 && sub===0x0bc0){this.vd[vd]=Math.sqrt(this.vd[vm]);return;}
+""" + unary)
     # R21 normally replaces both physical painters with a fast display model.
     # Our ISO runs its native density calculation over up to 201000 pairs in
     # each pane. Dense Zoom and a full Measure scan can both exceed the
@@ -280,6 +307,27 @@ function startWorker(){""")
     if(msg.type==='waitingIso')""")
     text = replace_once(text, "worker.postMessage({type:'init',lang:language});",
                         "worker.postMessage({type:'init',lang:language,profiles:readProfiles(),sd:new URLSearchParams(location.search).get('sd')!=='0'});")
+    # Keep host controls outside the 1022 x 600 guest framebuffer. Both
+    # the development and release pages use the same keyboard and touch UI.
+    ui = (ROOT / "tools/simulator-ui.js").read_text(encoding="utf-8")
+    css = (ROOT / "tools/simulator-ui.css").read_text(encoding="utf-8")
+    text = replace_once(text, "</style></head>", "\n" + css + "\n</style></head>")
+    text = replace_once(text, "renderLanguage();availability();\ntry{startWorker();}",
+                        ui + "\nrenderLanguage();availability();\ntry{startWorker();}")
+    text = replace_once(text, "statusLine.textContent=tr(key)", "const message=tr(key)")
+    text = replace_once(text, "statusLine.classList.toggle('error',error);",
+                        "if(statusLine.textContent!==message)statusLine.textContent=message;\n"
+                        "  statusLine.classList.toggle('error',error);")
+    text = replace_once(text, "function availability(){", "function availability(){\n  updateSignalControls();")
+    text = replace_once(text, "e.preventDefault();if(!ready||operation)return;",
+                        "e.preventDefault();if(!begin('settings','applying'))return;\n  signalStatus('applying');")
+    text = replace_once(text, "const msg=e.data;\n    if(msg.type==='savedProfiles')",
+                        "const msg=e.data;\n    if(msg.operation==='settings')finishSignals(msg);\n"
+                        "    if(msg.type==='savedProfiles')")
+    text = replace_once(text, "if(msg.ack){busy=false;emitNext();}", "if(msg.ack){busy=false;emitNext();updateSignalControls();}")
+    text = replace_once(text, "lcd.setPointerCapture(held);enqueue(...lastPoint,1);",
+                        "lcd.setPointerCapture(held);enqueue(...lastPoint,1);updateSignalControls();")
+    text = replace_once(text, "ctx.putImageData(pixels,0,0);", "ctx.putImageData(pixels,0,0);paintPreview();")
     return text
 
 

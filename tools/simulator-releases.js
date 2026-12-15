@@ -57,6 +57,7 @@ function renderRelease() {
   versions.options[0].text = latestRelease.version + ' · ' + tr('latest');
   customOption.text = tr('localImage');
   customOption.hidden = !localImage;
+  versions.disabled = publishedFirmwares.length === 1 && !localImage;
   versions.value = localImage ? '' : selectedRelease.version;
   state.textContent = tr(status);
   state.dataset.state = status;
