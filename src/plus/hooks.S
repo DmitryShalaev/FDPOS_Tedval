@@ -5,6 +5,42 @@
 .global bode_exit,center,qualify_single,guard
 .global pc_sweep_end
 .global gen_dispatch
+.global dpo_input, roll_cancel
+/* Enter the original power service just after its FPGA charge flag poll. */
+.global idle_power
+idle_power:
+    push {r4,lr}
+    ldr pc,=0x4004a450
+/* The hardware did not mark this strip ready. Skip copy, counters and
+   rearm, just as on a CSI error. Unwind the 0x400417e4 frame only. */
+roll_cancel:
+    mov r0,#0
+    strb r0,[r4,#0x38]
+    strb r0,[r4,#0x279]
+    add sp,sp,#4
+    pop {r4-r7,lr}
+    b 0x400419c4
+/* The block counter is in r8. Keep the two original copies as the
+   fallback when the optional image has not passed the boot check. */
+dpo_input:
+    ldr ip,=ready
+    ldr ip,[ip]
+    cmp ip,#0
+    beq 0x40034058
+    mov r0,#1                 /* DPO_INPUT */
+    mov r1,r8
+    add lr,lr,#24             /* 0x40041710, after both display copies */
+dpo_dispatch:
+    ldr ip,=0x4304ed30
+    ldr pc,[ip,#40]
+.global trigger_mid
+trigger_mid:
+    ldr ip,=ready
+    ldr ip,[ip]
+    cmp ip,#0
+    ldreq pc,=0x4006382c
+    mov r0,#4                 /* DPO_MID, r1 is already zero at 0x52488. */
+    b dpo_dispatch
 /* gen_update has saved its caller above one word of alignment padding.
    Keep the factory limits, preview repeat and return sequence intact. */
 gen_dispatch:
@@ -16,8 +52,7 @@ pc_sweep_end:
     add sp,sp,#8
     ldr pc,=0x4003a59c
 bode_exit:
-    ldr ip,=0x4004d18c
-    blx ip
+    bl bode_restore
     add sp,sp,#4
     pop {lr}
     ldr pc,=0x4003d6ac
@@ -27,7 +62,7 @@ center:
     cmp r1,#0
     beq 1f
     push {r0-r3,ip,lr}
-    ldr ip,=0x4305ae74
+    ldr ip,=0x4305ae75         /* centerButton, Thumb */
     blx ip
     pop {r0-r3,ip,lr}
     ldrb r1,[r0,#0x70]
@@ -46,7 +81,7 @@ qualify_single:
     cmp r1,#0
     beq 1f
     push {r0-r3,ip,lr}
-    ldr ip,=0x4305b0b4
+    ldr ip,=0x4305b019         /* triSingle, Thumb */
     blx ip
     cmp r0,#0
     pop {r0-r3,ip,lr}
@@ -68,26 +103,4 @@ guard:
     pop {r0-r3,ip,lr}
     ldreq pc,=0x4004f0cc
     ldr pc,=0x4004f0ac
-.global math_zoom
-/* At math_measure_values+0x188 the stock range and conversion checks
-   are complete. Keep the original accumulator for multi-word windows. */
-math_zoom:
-    sub ip,r2,r3
-    cmp ip,#1
-    bhi 1f
-    ldr ip,[sp,#140]
-    cmp ip,#0
-    bne 1f
-    ldr ip,[sp,#136]
-    cmp ip,#65536
-    bhs 1f
-    mov r0,r6
-    add r1,sp,#104
-    add r2,sp,#128
-    mul r3,r8,fp
-    bl zoom_values
-    ldr pc,=0x4001915c
-1:  cmp r3,r2
-    ldreq pc,=0x40018f78
-    ldr pc,=0x40019164
 .ltorg

@@ -1,5 +1,6 @@
 // Run after building the firmware and its simulator. Both ARM programs come from the update images.
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -19,6 +20,7 @@ for (const name of ["ArmCore", "DisplayCPU"])
     loadDecoder("class " + name + " ", "globalThis." + name + "=" + name + ";");
 loadDecoder("DisplayCPU.prototype.vector=function(w)", "default:return false;}};");
 
+legacy.cpu(decoder);
 const nm = path.join(root, "local/tools/arm-gnu-15.2.rel1/bin/arm-none-eabi-nm.exe");
 const symbols = execFileSync(nm, ["-n", path.join(root, "build/math/math.elf")], {encoding: "utf8"});
 const reading = parseInt(symbols.split(/\r?\n/).find(line => line.endsWith(" reading")), 16);
@@ -35,7 +37,7 @@ function instrument(image) {
 }
 const {modName} = JSON.parse(read("firmware.json"));
 const stock = instrument(read("local/stock/DPOS350P-FNIRSI-2025619.iso"));
-const mod = instrument(read("build/math/" + modName + ".iso"));
+const mod = instrument(read(legacy.image("build/math/" + modName + ".iso")));
 const knots = [3500, 3560, 3690, 3730, 3760, 3790, 3840, 3900, 3970, 4080, 4150];
 function percent(mv) {
     if (mv <= knots[0]) return 0;
@@ -78,8 +80,8 @@ for (const c of [stock, mod]) {
         c.run(0x4004a448);
     }
     for (const [t, samples, avg, expectedLevel, state] of [
-        [0, [25, 28, 32], 28, 1, packed(18, 366)],
-        [1101, [39, 41, 44], 41, 9, packed(91, 409)],
+        [0, [25, 28, 32], 28, 1, legacy.plus ? packed(18, 367) : packed(18, 366)],
+        [1101, [39, 41, 44], 41, 9, legacy.plus ? packed(92, 410) : packed(91, 409)],
     ]) {
         const previous = c.read(average);
         poll(t + 100, samples[0]);
@@ -96,4 +98,5 @@ for (const c of [stock, mod]) {
         if (c === mod) assert.equal(c.read(reading), state);
     }
 }
-console.log("PASS: 2003 millivolts, 11 factory levels, invalid readings, two stock LRADC averaging cycles (18% / 3.66 V and 91% / 4.09 V).");
+console.log("PASS: 2003 millivolts, 11 factory levels, invalid readings, two LRADC cycles",
+    legacy.plus ? "(18% / 3.67 V and 92% / 4.10 V)." : "(18% / 3.66 V and 91% / 4.09 V).");

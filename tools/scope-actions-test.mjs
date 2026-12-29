@@ -5,13 +5,15 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { scopeActions, isScopeScreen } from "../web/scope-actions.mjs";
 
-test("keyboard shortcuts hit the intended touch rectangles drawn by the ARM code in T8", () => {
+test("keyboard shortcuts hit the intended touch rectangles drawn by the T10 ARM build", () => {
   const command = `
 import json, struct, sys
 sys.path.insert(0, "../local/plus/pylib")
-from plus.paths import CANDIDATE
 from plus.lab import Rig
-m = Rig(CANDIDATE.read_bytes())
+from plus.pack import PLUS_SHA, sha
+# Rig loads boot symbols from build/plus. Use the matching image.
+m = Rig()
+assert sha(m.img) == PLUS_SHA
 assert m.start()
 for address in (0x19DB8, 0x1A708, 0x1AD50):
     m.run(address)
@@ -34,7 +36,7 @@ print(json.dumps([struct.unpack("<4H", m.mem.mem_read(0x42E61FFC + 10*i, 8)) for
   }
 });
 
-test("detect open toolbars across 51 hardware frames, T8 panels and full-screen modes", () => {
+test("detect open toolbars across 51 hardware frames, T8/T9 panels and full-screen modes", () => {
   const { PNG } = createRequire(import.meta.url)("../local/tools/simulator/playwright-core/lib/utilsBundle.js");
   function check(name, expected) {
     const file = new URL("../docs/evidence/" + name + ".png", import.meta.url);
@@ -44,6 +46,8 @@ test("detect open toolbars across 51 hardware frames, T8 panels and full-screen 
       pixels.writeUInt16LE((data[i] >> 3) << 11 | (data[i + 1] >> 2) << 5 | data[i + 2] >> 3, i / 2);
     }
     assert.equal(isScopeScreen(pixels), expected, name);
+    assert.equal(isScopeScreen(pixels, false), false, "Saved image of " + name);
+    if (expected) assert.equal(isScopeScreen(pixels, true), true, "T10 grid " + name);
   }
   const menus = new Set([21, 29, 30, 31, 32, 33, 34, 35, 37, 38, 54, 55, 56, 57, 58, 59, 60, 61,
     62, 63, 64, 67]);
@@ -56,6 +60,12 @@ test("detect open toolbars across 51 hardware frames, T8 panels and full-screen 
   }
   for (const name of ["normal-solid-high", "normal-heat-high", "math-cursors-zoom", "measure-grid"]) {
     check("guide/" + name, true);
+  }
+  for (const name of ["t9a-meter-trend", "t9b-meter-normal-late", "t9c-anim-measure", "t9c-system"]) {
+    check("plus-t9/" + name, false);
+  }
+  for (const name of ["t9c-center-grid", "t9c-top-before", "t9c-stm-stop"]) {
+    check("plus-t9/" + name, true);
   }
   assert.equal(isScopeScreen(undefined), false);
   assert.equal(isScopeScreen(new Uint8Array(1022 * 600 * 2)), false);

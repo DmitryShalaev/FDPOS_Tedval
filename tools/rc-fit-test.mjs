@@ -78,3 +78,63 @@ test("frequency mismatch is invalid and reported scatter affects residual screen
   points[13].gainSd = 0.09;
   assert.deepEqual(fitRC(points).outliers, []);
 });
+
+test("passband downweights a majority with known 1 dB scatter", () => {
+  for (const low of [true, false]) {
+    const data = sweep(low);
+    for (const [i, p] of data.entries()) if (i % 3) {
+      p.gainSd = 1;
+      p.gain += 1;
+    }
+    const result = fitRC(data);
+    assert.equal(result.type, low ? "lowpass" : "highpass");
+    assert.ok(Math.abs(result.fcHz / fc - 1) < .002);
+    assert.ok(Math.abs(result.passbandRatio / k - 1) < .002);
+    assert.equal(result.outliers.length, 0);
+    const offsets = data.map(p => ({ a: p.gain + 20 * Math.log10(Math.hypot(1,
+      low ? p.measuredHz / result.fcHz : result.fcHz / p.measuredHz)), s: Math.hypot(.1, p.gainSd ?? 0) }));
+    const loss = a => offsets.reduce((sum, p) => sum + Math.abs(a - p.a) / p.s, 0);
+    // Independent finite minimization over all breakpoints of the L1 loss.
+    assert.ok(loss(result.passbandDb) <= Math.min(...offsets.map(p => loss(p.a))) + 1e-8);
+  }
+});
+
+test("duplicated, inverted or missing knots never substantiate a measured cutoff", () => {
+  const a = sweep(true);
+  const i = a.findIndex(p => p.measuredHz > fc);
+  a.splice(i, 0, { ...a[i] });
+  assert.equal(fitRC(a).rejected, 2);
+  assert.equal(fitRC(a).crossing, null);
+  a[i].hz -= 1;
+  a[i].measuredHz += 1;
+  assert.equal(fitRC(a).rejected, 2);
+  assert.equal(fitRC(a).crossing, null);
+  const b = sweep(true);
+  b[i].gapBefore = true;
+  assert.equal(fitRC(b).crossing, null);
+  assert.equal(fitRC(b.map(p => ({ ...p, gain: 1e301 }))).status, "insufficient");
+  assert.equal(fitRC([1e-280, 1, 1e290].map(hz => ({ hz, phase: 1, gain: 1, code: 0 }))).status, "insufficient");
+});
+
+test("396 frequency grids from the complex impedance of R and C", () => {
+  const R = 680, K = .488;
+  for (const n of [3, 4, 5, 7, 9, 13, 16, 19, 30, 51, 101])
+    for (const pole of [100, 167.115, 1000, 2638.734, 88000, 1e6])
+      for (const low of [false, true]) for (const width of [.3, 1, 1.77]) {
+        const C = 1 / (2 * Math.PI * pole * R);
+        const data = Array.from({ length: n }, (_, i) => {
+          const f = pole * 10 ** (width * (1.417 * i / (n - 1) - .672));
+          const z = -1 / (2 * Math.PI * f * C), d = R * R + z * z;
+          const x = (low ? z * z : R * R) / d, y = (low ? R * z : -R * z) / d;
+          return { hz: f, measuredHz: f, code: 0, gainSd: i % 2 * .05,
+            gain: 20 * Math.log10(K * Math.hypot(x, y)), phase: Math.atan2(y, x) * 180 / Math.PI + (i % 3 - 1) * 360 };
+        });
+        const fit = fitRC(data, { residuals: true });
+        assert.equal(fit.status, "ok", [n, pole, low, width].join("/"));
+        assert.equal(fit.type, low ? "lowpass" : "highpass");
+        assert.ok(Math.abs(fit.fcHz / pole - 1) < 1e-8);
+        assert.ok(Math.abs(fit.tauSeconds / (R * C) - 1) < 1e-8);
+        assert.ok(Math.abs(fit.passbandRatio / K - 1) < 1e-8);
+        assert.ok(fit.residuals.every(r => !r.outlier && Math.abs(r.deltaDb) < 1e-7 && Math.abs(r.deltaDeg) < 1e-7));
+      }
+});

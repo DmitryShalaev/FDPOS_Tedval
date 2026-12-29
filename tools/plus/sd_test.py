@@ -2,7 +2,8 @@
 
 import struct
 
-from plus.armtest import GEN, SYS
+from plus.armtest import BASE, GEN, SYS
+from plus.extend import DISK, END, EXT, GATE, loadpart
 from plus.paths import OUT
 from plus.upstream_test import Bench
 
@@ -26,14 +27,18 @@ class CardBench(Bench):
         self.blocks = blocks
         self.writes = 0
         self.fail_read = None
-        self.fake(0x49C38, lambda drive, *_: int(drive != 0))
-        self.fake(0x49C78, self.read_blocks)
-        self.fake(0x49CE8, self.write_blocks)
-        self.fake(0x49D68, self.ioctl)
+        self.fail_write = None
+        self.install_disk()
         self.fake(0x4D18C, lambda *_: None)
         self.w(SYS + 0x758, "H", SLOTS)
         self.w(SYS + 0xF9A, "H", 6)
         self.w(LENGTH + 8, "I", STRIDE)
+
+    def install_disk(self):
+        self.fake(0x49C38, lambda drive, *_: int(drive != 0))
+        self.fake(0x49C78, self.read_blocks)
+        self.fake(0x49CE8, self.write_blocks)
+        self.fake(0x49D68, self.ioctl)
 
     def ioctl(self, drive, cmd, pointer, unused):
         assert drive == 0 and cmd <= 3
@@ -49,6 +54,9 @@ class CardBench(Bench):
 
     def write_blocks(self, drive, pointer, start, count):
         assert drive == 0 and count and start + count <= SECTORS
+        if self.fail_write is not None and start <= self.fail_write < start + count:
+            self.fail_write = None
+            return 1
         self.writes += count
         for i in range(count):
             block = bytes(self.m.mem_read(pointer + i * BLOCK, BLOCK))
@@ -56,6 +64,16 @@ class CardBench(Bench):
                 self.blocks.pop(start + i, None)
             else:
                 self.blocks[start + i] = block
+
+    def write_file(self, name, data):
+        """Create a regular file via the firmware FAT implementation."""
+        self.m.mem_write(PATH, name + b"\0")
+        assert self.call(0x59B8C, FILE, PATH, 10) == 0, name
+        if data:
+            self.m.mem_write(BUFFER, data)
+            assert self.call(0x5A1D4, FILE, BUFFER, len(data), DONE) == 0
+            assert self.r(DONE, "I") == len(data), name
+        assert self.call(0x5A694, FILE) == 0
 
     def read_file(self, name, size):
         self.m.mem_write(PATH, name + b"\0")
@@ -75,6 +93,99 @@ class CardBench(Bench):
         self.call(0x373E0)
 
 
+class BootCard(CardBench):
+    """Run the gate with a mounted virtual disk, no FatFs stubs."""
+    def __init__(self, image, blocks):
+        super().__init__(image, blocks)
+        self.image = image
+        self.flash_reads = []
+        self.fail_flash = None
+        self.fake(0x51CF0, lambda *_: 0)  # factory calibration and peripherals
+        self.fake(0x3E6F4, lambda *_: 0)
+        self.fake(0x43620, self.flash)
+        _, self.gate = loadpart("gate", GATE)
+        _, self.panel = loadpart("panel", EXT)
+        assert not self.call(0x49B80)
+
+    def flash(self, chip, offset, dst, size):
+        assert not chip and 0 < size < 65536
+        assert offset == 0x7A000 + dst - EXT and EXT <= dst < dst + size <= END
+        self.flash_reads.append((dst, size))
+        if self.fail_flash == len(self.flash_reads):
+            return 1
+        i = DISK + dst - EXT
+        self.m.mem_write(dst, self.image[i:i + size])
+
+    def boot(self):
+        self.call(self.gate["boot"] - BASE)
+        return self.r(self.gate["ready"], "I")
+
+    def extension(self, name, *args):
+        return self.call(self.panel[name] - BASE, *args)
+
+
+def journal(image):
+    import zlib
+    blocks = {}
+    t = CardBench(image, blocks)
+    assert not t.call(0x49BB4) and not t.call(0x49B80)
+    for slot, path, length in ((8, b"/T4RUN0.CFG", 72), (1, b"/T4GEN1.CAL", 36)):
+        body = bytes((33 * i + 19) & 255 for i in range(length))
+        end = 64 if slot >= 8 else 32
+        body = body[:end] + struct.pack("<I", zlib.crc32(body[:end])) + body[end + 4:]
+        for data in (body[:-1], body + b"!", body * 2, b"", body):
+            t.write_file(path, data)
+            r = BootCard(image, blocks)
+            assert r.boot() == 1
+            r.m.mem_write(BUFFER, bytes([0xA5]) * (length + 4))
+            ok = r.extension("disk", slot, BUFFER, length, 0)
+            assert ok == (data == body), (slot, len(data), ok)
+            expected = body if ok else bytes([0xA5]) * length
+            assert r.m.mem_read(BUFFER, length + 4) == expected + b"\xa5" * 4
+            assert not r.writes
+        sector = next(k for k, page in blocks.items() if page.startswith(body))
+        r = BootCard(image, blocks)
+        assert r.boot()
+        r.fail_read = sector
+        assert not r.extension("disk", slot, BUFFER, length, 0)
+        assert r.fail_read is None and not r.writes
+        r = BootCard(image, blocks)
+        assert r.boot()
+        r.m.mem_write(BUFFER, body[::-1])
+        assert r.extension("disk", slot, BUFFER, length, 1)
+        assert r.writes
+        r = BootCard(image, blocks)
+        assert r.boot() and r.read_file(path, length) == body[::-1]
+    print("ARM FatFs: exact CFG/CAL sizes, extra byte, failed sector, write and remount OK")
+
+
+def capture_failure(image):
+    """A failed data transfer must not advertise a new, empty capture."""
+    blocks = {}
+    t = CardBench(image, blocks)
+    assert not t.call(0x49BB4) and not t.call(0x49B80)
+    t.call(0x4D164)
+    first = struct.pack("<4H", 300, 400, 500, 700)
+    second = struct.pack("<4H", 3000, 4000, 5000, 7000)
+    t.save_capture(first)
+    before = t.read_file(INDEX, 4 + 2 * SLOTS)
+    payload = next(k for k, page in blocks.items() if first in page)
+    for sector in (payload, payload + 3, payload + 8):
+        trial = blocks.copy()
+        u = CardBench(image, trial)
+        assert not u.call(0x49B80)
+        u.fail_write = sector
+        u.save_capture(second)
+        assert u.fail_write is None
+        r = CardBench(image, trial)
+        assert not r.call(0x49B80)
+        r.call(0x4D164)
+        assert r.read_file(INDEX, len(before)) == before
+        r.call(0x36EA4, 1)
+        assert r.r(LENGTH, "I") == 4 and r.m.mem_read(LENGTH + 12, 8) == first
+    print("ARM FatFs: CAP data errors at three sectors leave the old list and first record intact")
+
+
 def file_capacity(image):
     """A full screenshot or waveform index must never reuse the previous file ID."""
     for capacity, save, load in ((0x754, 0x3506C, 0x3486C), (0x756, 0x360F0, 0x358B8)):
@@ -86,7 +197,7 @@ def file_capacity(image):
         t.w(SYS + capacity, "H", 5)
         t.w(SYS + 0x774, "I", 8192)
         t.w(SYS + 0xF9A, "H", 15)
-        for pc in (0x34134, 0x34284, 0x35EE0, 0x45714):
+        for pc in (0x34134, 0x34284, 0x35EE0, 0x45714, 0x42CF0):
             t.fake(pc, lambda *_: None)
         for n in range(1, 6):
             previous = t.writes
@@ -170,6 +281,8 @@ def main():
     assert u.r(GEN + 0x2EF8, "H") == 4 and u.m.mem_read(GEN + 0x1F56, 8) == short
     print("ARM FatFs: format, mount, 4/946-sample CAP, GEN restore, BMP, failed sector and retry OK")
     file_capacity(image)
+    journal(image)
+    capture_failure(image)
 
 
 if __name__ == "__main__":

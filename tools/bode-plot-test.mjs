@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "../local/tools/simulator/playwright-core/index.mjs";
 import { frequencyGrid, markers } from "../web/bode-analysis.mjs";
 
-const source = await readFile(new URL("../web/bode-plot.mjs", import.meta.url), "utf8");
+// A Blob module has no directory for resolving the point classification helpers.
+const point = await readFile(new URL("../web/bode-point.mjs", import.meta.url));
+const source = (await readFile(new URL("../web/bode-plot.mjs", import.meta.url), "utf8"))
+  .replace('"./bode-point.mjs"', JSON.stringify("data:text/javascript;base64," + point.toString("base64")));
 const executablePath = fileURLToPath(new URL("../local/tools/simulator/edge/msedge.exe", import.meta.url));
 const points = frequencyGrid({ from: 10, to: 100000, points: 101 }).map(hz => {
   const r = hz / 1000, d = 2 * (r - 1 / r), ratio = 1 / Math.hypot(d, 1);
@@ -168,6 +171,101 @@ try {
   assert.deepEqual(gaps.wrapped[2], gaps.empty[2]);
   assert.notDeepEqual(gaps.wrapped[1], gaps.empty[1]);
   assert.notDeepEqual(gaps.continuous[2], gaps.empty[2]);
+  const delay = await page.evaluate(() => {
+    const points = Array.from({ length: 7 }, (_, i) => ({ hz: i + 10, code: 0 }));
+    const markers = { delays: [null, -2e-6, -1e-6, null, 1e-6, 2e-6, null] };
+    graph.draw({ points, markers, mode: "delay", cursor: 1, cursor2: 5 });
+    const auto = axis("delay");
+    const lines = calls.filter(c => c[0] === "lineTo" && c[1] === "#00ee55").length;
+    const labels = calls.filter(c => c[0] === "fillText").map(c => c[2]);
+    graph.setAxis("delay", { div: 5e-9, center: -1e-7 });
+    graph.pan("delay", 1);
+    const manual = axis("delay");
+    graph.reset();
+    const reference = [{ hz: 10, code: 0 }, { hz: 1000, code: 0 }];
+    graph.draw({ points: [], reference, mode: "delay", from: 70, to: 130,
+      markers: { referenceDelays: [-.01, .01] } });
+    return { auto, lines, labels, manual, clipped: axis("delay"), changed: points.some(p => "delay" in p) };
+  });
+  assert.equal(delay.lines, 2);
+  assert.ok(delay.labels.includes("C1") && delay.labels.includes("C2") && delay.labels.some(t => t.endsWith("µs")));
+  assert.equal(delay.changed, false);
+  assert.equal(delay.auto.unit, "s");
+  assert.ok(delay.auto.auto && Math.abs(delay.auto.div - .8e-6) < 1e-15);
+  assert.ok(!delay.manual.auto && Math.abs(delay.manual.center + 95e-9) < 1e-15);
+  assert.ok(Math.abs(delay.clipped.div - .002 * Math.log10(130 / 70)) < 1e-12);
+  const ratio = await page.evaluate(() => {
+    const points = [10, 20, 40, 80, 160, 320, 640].map((hz, i) =>
+      ({ hz, code: i === 4 ? 6 : 0, gain: i * .002, phase: i * .01, gapBefore: i === 2, phaseBreak: i === 6 }));
+    const raw = { mode: "both", from: 10, to: 640, spacing: "log", points };
+    graph.draw(raw);
+    graph.setAxis("gain", { div: 4, center: -10 });
+    graph.setAxis("phase", { div: 20, center: 40 });
+    const original = graph.axes();
+    graph.draw({ ...raw, relative: true, unwrap: true });
+    const lines = color => calls.filter(c => c[0] === "lineTo" && c[1] === color).length;
+    const normalized = { gain: axis("gain"), phase: axis("phase"), faults: lines("#ff5555"),
+      gainLines: lines("#ff8800"), phaseLines: lines("#0088ff") };
+    graph.setAxis("gain", { div: .001, center: .001 });
+    graph.draw({ ...raw, relative: true, mode: "gain", unwrap: true });
+    const manual = axis("gain");
+    graph.setAxis("x", { div: .01, center: 30 });
+    graph.reset("gain");
+    const inGap = axis("gain");
+    graph.reset("x");
+    graph.draw(raw);
+    const restored = graph.axes();
+    graph.reset();
+    return { original, normalized, restored, manual, inGap };
+  });
+  assert.deepEqual(ratio.original, ratio.restored);
+  assert.equal(ratio.normalized.gainLines, 3);
+  assert.equal(ratio.normalized.phaseLines, 2);
+  assert.equal(ratio.normalized.faults, 0);
+  assert.ok(ratio.normalized.gain.auto && ratio.normalized.gain.div < .003);
+  assert.ok(ratio.normalized.phase.auto && ratio.normalized.phase.div < .02);
+  assert.equal(ratio.manual.div, .001);
+  assert.equal(ratio.inGap.div, 6);
+  // The repeated observed frequency must not merge two command positions
+  // or create a line between them. Compute the expected abscissae independently.
+  for (const spacing of ["linear", "log"]) for (const zoom of [false, true]) {
+    const [lo, hi] = zoom ? [995, 1015] : [990, 1020];
+    const actual = await page.evaluate(({ spacing, zoom, lo, hi }) => {
+      graph.reset();
+      const points = [990, 1000, 1010, 1020].map((hz, i) =>
+        ({ hz, measuredHz: [990, 1005, 1005, 1020][i], code: 0, gain: i, phase: i * 10 }));
+      graph.draw({ points, mode: "both", spacing, cursor: 1, cursor2: 2, from: 990, to: 1020 });
+      if (zoom) graph.setAxis("x", spacing === "linear" ?
+        { center: (lo + hi) / 2, div: (hi - lo) / 10 } : { center: Math.sqrt(lo * hi), div: Math.log10(hi / lo) / 10 });
+      return {
+        segments: ["#ff8800", "#0088ff"].map(color =>
+          calls.filter(c => c[0] === "lineTo" && c[1] === color).length),
+        x: calls.filter(c => c[0] === "fillText" && /^C[12]$/.test(c[2])).map(c => c[3])
+      };
+    }, { spacing, zoom, lo, hi });
+    assert.deepEqual(actual.segments, [2, 2]);
+    assert.equal(actual.x.length, 2);
+    const x = [1000, 1010].map(f => 78 + 824 * (spacing === "linear" ?
+      (f - lo) / (hi - lo) : Math.log(f / lo) / Math.log(hi / lo)));
+    for (let i = 0; i < 2; ++i) assert.ok(Math.abs(actual.x[i] - x[i]) < 1e-8);
+    await page.mouse.click(x[0], 180);
+    await page.keyboard.down("Shift");
+    await page.mouse.click(x[1], 180);
+    await page.keyboard.up("Shift");
+    assert.deepEqual(await page.evaluate(() => picks.slice(-2)), [[1, false], [2, true]]);
+  }
+  await page.evaluate(() => graph.reset());
+  const turns = await page.evaluate(() => {
+    const points = [100, 200, 300].map((hz, i) => ({ hz, code: 0, gain: i, phase: 60 * i, extraTurns: i ? -1 : 0 }));
+    const layout = { from: 100, to: 300, mode: "both", relative: true, spacing: "log" };
+    const segments = () => ["#ff8800", "#0088ff"].map(color =>
+      calls.filter(c => c[0] === "lineTo" && c[1] === color).length);
+    graph.draw({ ...layout, points });
+    const wrapped = segments();
+    graph.draw({ ...layout, unwrap: true, points: points.map((p, i) => ({ ...p, phase: -300 * i })) });
+    return { wrapped, lifted: segments(), center: axis("phase").center };
+  });
+  assert.deepEqual(turns, { wrapped: [2, 0], lifted: [2, 2], center: -300 });
   const voltage = await page.evaluate(() => {
     graph.draw({ ...state, mode: "volts", show1: false });
     const colors = [...new Set(calls.filter(c => c[0] === "lineTo").map(c => c[1]))];
@@ -287,7 +385,7 @@ try {
     console.log((await page.screenshot({ scale: "css" })).toString("base64"));
   }
   assert.deepEqual(errors, []);
-  console.log("Bode plot OK: 1-2-5 scales, independent offsets, margins, lock across captures, gestures, gaps, wave extrema, 150% resize.");
+  console.log("Bode plot OK: 1-2-5 scales, independent offsets, margins, group delay, lock across captures, gestures, gaps, wave extrema, 150% resize.");
 } finally {
   await browser.close();
 }

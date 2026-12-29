@@ -12,7 +12,7 @@ const project = path.resolve(__dirname, "..");
 const runtime = path.join(project, "local/tools/simulator");
 const { chromium } = require(path.join(runtime, "playwright-core"));
 
-async function markerFrames(browser, iso, gestureEntry = null) {
+async function markerFrames(browser, iso, gestureEntry = null, plus = false) {
   const page = await browser.newPage();
   page.setDefaultTimeout(60000);
   try {
@@ -20,6 +20,7 @@ async function markerFrames(browser, iso, gestureEntry = null) {
     await page.goto(pathToFileURL(path.join(project, "local/simulator/FDPOS_Tedval.html")).href);
     await page.waitForFunction(() => notice.error || !document.querySelector("#loadIso").disabled);
     assert.ok(!(await page.evaluate(() => notice.error)), await page.locator("#status").textContent());
+    if (plus) await page.workers().at(-1).evaluate(require("./check-plus-ui.cjs").installPlusCpu);
     await page.locator("#iso").setInputFiles(iso);
     const crc = crc32(await fs.readFile(iso)).toString(16).padStart(8, "0").toUpperCase();
     await page.waitForFunction(v => notice.error || (!operation && lastFrame?.isoCRC === v), crc);
@@ -122,8 +123,9 @@ async function run() {
     const map = await fs.readFile(path.join(project, "build/math/math.map"), "utf8");
     const symbol = map.match(/^\s*(0x[0-9a-f]+)\s+math_marker_gesture$/m);
     assert.ok(symbol, "Missing Thumb gesture entry in the linker map");
-    const iso = process.argv.includes("--plus") ? "build/plus/DPOS350P_Plus_T8.iso" : `build/math/${modName}.iso`;
-    const math = await markerFrames(browser, path.join(project, iso), Number(symbol[1]) | 1);
+    const plus = process.argv.includes("--plus");
+    const iso = plus ? "build/plus/DPOS350P_Plus_T10.iso" : `build/math/${modName}.iso`;
+    const math = await markerFrames(browser, path.join(project, iso), Number(symbol[1]) | 1, plus);
     assert.equal(math.length, stock.length);
     for (const field of ["crc", "font", "colour"]) {
       const bad = stock.filter((row, i) => row[field] !== math[i][field]);

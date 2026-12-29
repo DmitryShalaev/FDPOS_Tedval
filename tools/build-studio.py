@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+import json
 import re
 import runpy
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 OUT = ROOT / "build" / "plus" / "DPOS350P_Studio.html"
-CANDIDATE = ROOT / "testing" / "plus-t8" / OUT.name
+CANDIDATE = ROOT / "testing" / "plus-t10" / OUT.name
 
 
 def build():
@@ -20,8 +21,14 @@ def build():
     if re.search(r"@import\b|\burl\s*\(|</style", css, re.I):
         raise ValueError("External dependency in studio.css")
     html = html.replace('<link rel="stylesheet" href="studio.css">', '<style>\n' + css + '</style>')
+    # Data URLs have no relative base. One import map avoids encoding
+    # entire subtrees again for every parent importing a shared module.
+    imports = {}
+    entry = module_url("studio.mjs", imports=imports)
+    mapping = json.dumps({"imports": imports}, separators=(",", ":"), sort_keys=True)
     html = html.replace('<script type="module" src="studio.mjs"></script>',
-                        '<script type="module">import "' + module_url("studio.mjs") + '";</script>')
+                        f'<script type="importmap">{mapping}</script>\n'
+                        f'  <script type="module">import "{entry}";</script>')
     if re.search(r"<link\b|\bsrc\s*=", html) or html.count("<style>") != 1 or "data:text/javascript" not in html:
         raise ValueError("Check the offline page dependencies")
     icon = (ROOT / "desktop" / "studio.svg").read_text(encoding="utf-8")
@@ -32,7 +39,7 @@ def build():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Compare against testing/plus-t8")
+    parser.add_argument("--check", action="store_true", help="Compare against testing/plus-t10")
     args = parser.parse_args()
     output = build()
     OUT.parent.mkdir(exist_ok=True, parents=True)

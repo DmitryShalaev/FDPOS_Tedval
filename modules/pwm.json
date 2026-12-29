@@ -1,0 +1,9 @@
+{
+  "name": "PWM CH1",
+  "outputs": [
+    {"label": "Rate", "expr": "hz1 / 1000", "unit": "kHz"},
+    {"label": "Duty", "expr": "duty1", "unit": "%", "digits": 2},
+    {"label": "Drift", "expr": "delta(duty1)", "unit": "pp", "digits": 2},
+    {"label": "Out 45-55", "expr": "count(abs(duty1 - 50) > 5)", "digits": 0}
+  ]
+}

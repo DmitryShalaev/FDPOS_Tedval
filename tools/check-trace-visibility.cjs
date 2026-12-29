@@ -1,5 +1,6 @@
 // Exercise the native painters and trace picker, bypassing R21's accelerated scope renderer.
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -19,6 +20,7 @@ for (const name of ["ArmCore", "DisplayCPU"])
     load("class " + name + " ", "globalThis." + name + "=" + name + ";");
 load("DisplayCPU.prototype.vector=function(w)", "default:return false;}};");
 
+legacy.cpu(decoder);
 const nm = path.join(root, "local/tools/arm-gnu-15.2.rel1/bin/arm-none-eabi-nm.exe");
 const symbols = execFileSync(nm, ["-n", path.join(root, "build/math/math.elf")], {encoding:"utf8"});
 function address(name) {
@@ -49,7 +51,7 @@ function board(image) {
 }
 const {modName} = JSON.parse(read("firmware.json"));
 const stock = board(read("local/stock/DPOS350P-FNIRSI-2025619.iso"));
-const mod = board(read("build/math/" + modName + ".iso"));
+const mod = board(read(legacy.image("build/math/" + modName + ".iso")));
 assert.equal(mod.read(maskAddress,1),0,"Both traces visible on boot");
 
 // The stock reference for hiding a time trace is an empty intensity plane.
@@ -73,7 +75,11 @@ function paint(c, pc, trace, thermal, xy, seed) {
             out.push(...plane.subarray(1022*y+x0-1,1022*y+x0+width+3));
         return out;
     }
-    return {panel:region(panel), lcd:region(lcd), normalization:c.read(sys+0x7b0)};
+    // Stock mutates the shared normalization on every thermal redraw.
+    const expectedD = thermal && !xy && pc === 0x4005ddd4 &&
+        !(legacy.plus && c === mod) ? 10 : 30;
+    assert.equal(c.read(sys+0x7b0),expectedD,"Normalization after thermal paint");
+    return {panel:region(panel), lcd:region(lcd)};
 }
 for (const pc of [0x4005ddd4,0x4005df5c]) { // full update and Roll's limited scanout
     for (const thermal of [0,1]) for (const xy of [0,1]) {
@@ -168,13 +174,13 @@ for (const zoom of [0,1]) for (const enabled of [0,1,2,3]) for (const mask of [0
 }
 mod.write(sys+0x652,1,1); mod.run(0x40069b0c);
 assert.equal(mod.read(drag,1),13,"XY drag must remain active with both sources hidden");
-console.log("PASS native visibility: factory pixels and normalization for ordinary/Zoom/temperature/Roll, XY composite, Roll LCD flush, sample density, and hidden-body picking.");
+console.log("PASS native visibility: factory pixels and checked normalization for ordinary/Zoom/temperature/Roll, XY composite, Roll LCD flush, sample density, and hidden-body picking.");
 
 // Issue #1: send touch samples to the actual scope-window handler. Only the
 // RGB565 pixel at first contact is synthetic; the picker, button, gesture and
 // time offset updates all execute in the firmware.
 function checkMathOnlyGestures() {
-    const guest = board(read("build/math/" + modName + ".iso"));
+    const guest = board(read(legacy.image("build/math/" + modName + ".iso")));
     const handler = address("math_plot_touch"), zero = address("math_zero_y");
     const plotButton = 0x42e61ff8 + 0xf2;
     const setTime = (offset, t) => guest.m.setBigInt64(sys - ram + offset, t, true);

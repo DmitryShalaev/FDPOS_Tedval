@@ -1,0 +1,28 @@
+{
+  "name": "POWER 0.1V/A",
+  "outputs": [
+    {
+      "label": "U rms",
+      "expr": "raw_rms1",
+      "unit": "V",
+      "digits": 4
+    },
+    {
+      "label": "I rms",
+      "expr": "raw_rms2 / 0.1",
+      "unit": "A",
+      "digits": 4
+    },
+    {
+      "label": "P avg",
+      "expr": "raw_product / 0.1",
+      "unit": "W",
+      "digits": 4
+    },
+    {
+      "label": "P / UI",
+      "expr": "out3 / (out1 * out2)",
+      "digits": 4
+    }
+  ]
+}

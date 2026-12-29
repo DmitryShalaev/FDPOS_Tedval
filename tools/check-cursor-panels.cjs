@@ -10,13 +10,14 @@ const root = path.resolve(__dirname, "..");
 const runtime = path.join(root, "local/tools/simulator");
 const { chromium } = require(path.join(runtime, "playwright-core"));
 
-async function render(browser, iso, mathSymbol) {
+async function render(browser, iso, mathSymbol, plus = false) {
   const page = await browser.newPage();
   try {
     page.setDefaultTimeout(90000);
     await page.route(/^https?:\/\//i, route => route.abort());
     await page.goto(pathToFileURL(path.join(root, "local/simulator/FDPOS_Tedval.html")).href);
     await page.waitForFunction(() => ready && !operation && lastFrame);
+    if (plus) await page.workers().at(-1).evaluate(require("./check-plus-ui.cjs").installPlusCpu);
     await page.locator("#iso").setInputFiles(iso);
     const crc = crc32(await fs.readFile(iso)).toString(16).padStart(8, "0").toUpperCase();
     await page.waitForFunction(v => notice.error || (!operation && lastFrame?.isoCRC === v), crc);
@@ -120,8 +121,9 @@ async function run() {
     args:["--disable-background-networking","--disable-sync","--no-first-run"]});
   try {
     const {cases:expected} = await render(browser, path.join(root, "build/stock/DPOS350P.iso"), 0);
-    const iso = process.argv.includes("--plus") ? "build/plus/DPOS350P_Plus_T8.iso" : "build/math/"+modName+".iso";
-    const {cases:actual,crowdedCases} = await render(browser, path.join(root, iso), Number(symbol[1]));
+    const plus = process.argv.includes("--plus");
+    const iso = plus ? "build/plus/DPOS350P_Plus_T10.iso" : "build/math/"+modName+".iso";
+    const {cases:actual,crowdedCases} = await render(browser, path.join(root, iso), Number(symbol[1]), plus);
     assert.equal(actual.length, expected.length);
     for (let i=0; i<actual.length; i++) {
       assert.deepEqual(actual[i], expected[i], "Factory cursor compatibility: "+actual[i].name);

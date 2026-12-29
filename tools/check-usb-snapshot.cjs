@@ -1,6 +1,7 @@
 /* Exercise the image's SETUP dispatcher and the stock multi-packet EP0 state
  * machine. Only the bus/FIFO, controller bring-up and clock are modeled. */
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -25,13 +26,14 @@ function imageAndCpu() {
     for (const name of ["ArmCore","DisplayCPU"])
         load("class "+name+" ","globalThis."+name+"="+name+";");
     load("DisplayCPU.prototype.vector=function(w)","default:return false;}};");
+    legacy.cpu(context);
     const nm = path.join(root,"local/tools/arm-gnu-15.2.rel1/bin/arm-none-eabi-nm.exe");
     const listing = execFileSync(nm,["-n",path.join(root,"build/math/math.elf")],{encoding:"utf8"});
     const symbols = new Map();
     for (const m of listing.matchAll(/^([\da-f]+)\s+\w\s+(\S+)$/gmi))
         symbols.set(m[2],parseInt(m[1],16));
     const {modName} = JSON.parse(read("firmware.json"));
-    const iso = read("build/math/"+modName+".iso");
+    const iso = read(legacy.image("build/math/"+modName+".iso"));
     assert.equal(iso.toString("ascii",0x51004,0x5100c),"eGON.EXE");
     cached={Cpu:context.DisplayCPU, image:iso.subarray(0x51020,0xe6800), symbols};
     return cached;
@@ -417,7 +419,7 @@ class TouchPoll {
         probe.cpu.hooks.set(0x400498d4, c => {
             const [reg, addr, size] = c.r;
             if (reg === 0x814e && size === 1) {
-                c.write(addr, this.physical ? 0x81 : 0, 1);
+                c.write(addr, this.physical ? 0x81 : 0x80, 1);
             } else {
                 assert.equal(reg, 0x8150);
                 assert.equal(size, 4);

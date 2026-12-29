@@ -1,0 +1,11 @@
+{
+  "name": "GLITCH WATCH",
+  "watch": "ch1",
+  "threshold_ns": 40,
+  "outputs": [
+    {"label": "Latched", "expr": "latched", "digits": 0},
+    {"label": "Rejected", "expr": "rejected", "digits": 0},
+    {"label": "Min high", "expr": "min_high_ns", "unit": "ns", "digits": 2},
+    {"label": "Under lim", "expr": "violations", "digits": 0}
+  ]
+}

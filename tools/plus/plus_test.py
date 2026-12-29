@@ -1,4 +1,4 @@
-"""Trace exported T8 ARM functions from the ISO. Run with assertions enabled.
+"""Trace exported T10 ARM functions from the ISO. Run with assertions enabled.
 FAT files, ADC, scope samples, timers and physical generator I/O are virtual.
 """
 
@@ -20,7 +20,7 @@ from unicorn.arm_const import (
 )
 
 from plus.armtest import BASE, GEN, RET, SP, SYS, TOUCH
-from plus.extend import DISK, END, EXT
+from plus.extend import DISK, END, EXT, FIRST_READ, PANEL_SLOTS
 from plus.lab import VRAM, Rig, g, p, panel
 from plus.pack import PLUS_SHA, sha
 from plus.paths import OUT
@@ -54,25 +54,19 @@ def rig(files=None, watch=False):
     assert m.start() == 1
     if watch:
         # Unused gaps between transplanted code and data must not be referenced.
-        ranges = [(EXT, EXT + len(panel))] + [
+        ranges = [(EXT, EXT + len(panel)), *PANEL_SLOTS.values()] + [
             (0x43000000 + a, 0x43000000 + b)
             for a, b in (
-                (0x5AE74, 0x5B620),
                 (0x5C0CC, 0x5C390),
                 (0x5D17C, 0x5D200),
                 (0x5D240, 0x5DC40),
                 (0x5DC80, 0x5DCE0),
                 (0x5DCE0, 0x5F870),
-                (0x5F870, 0x5FD60),
                 (0x6018C, 0x601A6),
                 (0x606D0, 0x60820),
                 (0x61234, 0x613C2),
-                (0x61964, 0x6196C),
-                (0x61EB8, 0x62534),
-                (0x62588, 0x6258D),
-                (0x62710, 0x62748),
-                (0x62770, 0x62798),
-                (0x628A2, 0x62E30),
+                (0x62780, 0x62790),
+                (0x629A8, 0x62E30),
             )
         ]
 
@@ -91,6 +85,14 @@ def rig(files=None, watch=False):
         m.mem.hook_add(
             UC_HOOK_BLOCK, lambda c, a, n, u: access(c, a, 1), begin=EXT + len(panel), end=END - 1
         )
+        # R41 keeps constants between the two docking sections and the
+        # measurement records just after them. Neither section is writable.
+        def unexpected_write(cpu, event, a, n, data, user):
+            raise AssertionError(("write to dock code", hex(a), n, hex(cpu.reg_read(UC_ARM_REG_PC))))
+
+        for section in (".dock_edges", ".dock_fit"):
+            start, end = PANEL_SLOTS[section]
+            m.mem.hook_add(UC_HOOK_MEM_WRITE, unexpected_write, begin=start, end=end-1)
     m.waves()
     m.ui()
     return m
@@ -111,17 +113,33 @@ def loader():
         m.action("sample_scope")
         assert m.events[-1] == 0x419CC
         assert not m.files and 0x3E6F4 not in m.events
+    for index in (0, FIRST_READ-1, FIRST_READ, END - EXT - 1):
+        bad = bytearray(block)
+        bad[DISK + index] ^= 0x80
+        failed = Rig(bytes(bad))
+        assert not failed.start() and 0x3E6F4 not in failed.events
     good = rig()
     assert not good.files
     assert good.r(g["required_crc"], "I") == zlib.crc32(block[DISK : DISK + END - EXT])
-    print("Boot: CRC32 and flash error fallback, no startup writes OK")
+    import random
+
+    blob = random.Random(350).randbytes(8196)
+    buf = 0x41300000
+    good.mem.mem_write(buf, blob)
+    for base in range(4):
+        for size in (0, 1, 3, 4, 9, 64, 1023, 1024, 1025, 1026, 1027, 8192):
+            good.mem.reg_write(UC_ARM_REG_R1, size)
+            good.run(g["crc"] - BASE, buf + base)
+            assert good.mem.reg_read(UC_ARM_REG_R0) == zlib.crc32(blob[base:base + size])
+    assert good.mem.mem_read(buf, len(blob)) == blob
+    print("Boot: CRC32 incl. unaligned/tail, flash error fallback, no startup writes OK")
 
 
 def meter():
     m = rig(watch=True)
     m.scene(11)
     assert not m.tap(384, 145)
-    m.w(TOUCH, "6hBB", 607, 76, 607, 76, 607, 76, 2, 0)
+    m.w(TOUCH, "6hBB", 104, 81, 104, 81, 104, 81, 2, 0)
     m.action("poll")
     assert m.r(TOUCH + 24, "B") == 5 and m.r(TOUCH + 12, "B") == 0 and m.r(MODE, "I") == 1
     m.ui("pre")
@@ -134,9 +152,9 @@ def meter():
         for j, want in enumerate((dc, rms, ac, vpp, dc, dc)):
             near(m.r(b + 32 + 8 * j, "d"), want, 0.0001)
         near(m.r(0x43060808 + 8 * k, "d"), f)
-    assert m.tap(691, 111) and value(m, "sel") == 1
-    assert m.event(767, 110, 1) and m.event(272, 160, 0, 767, 110)
-    assert m.event(272, 160, 2, 767, 110) and value(m, "xwin") == 152 and value(m, "ywin") == 138
+    assert m.tap(706, 72) and value(m, "sel") == 1
+    assert m.event(782, 71, 1) and m.event(272, 160, 0, 782, 71)
+    assert m.event(272, 160, 2, 782, 71) and value(m, "xwin") == 152 and value(m, "ywin") == 138
     assert not m.tap(630, 210)
     assert m.tap(245, 227) and m.r(MODE, "I") == 2
     old = [m.r(SYS + j, "I") for j in (0x60, 0x120, 0xE0, 0x1A0)]
@@ -198,7 +216,7 @@ def meter():
 def meter_reset():
     m = rig(watch=True)
     m.scene(11)
-    assert m.tap(635, 76) and m.tap(780, 180)
+    assert m.tap(104, 81) and m.tap(780, 180)
     channels = (V, V + 128)
 
     def capture(dc):
@@ -358,12 +376,17 @@ def trigger():
         m.w(0x42E61FF8 + (0x5F2 if name == "channel1" else 0x5E8), "B", 2)
         m.run(0x53940)
         assert m.r(SYS + 0x27E, "h") == result
+    # Different vertical midpoints and duties. The selected T follows
+    # CH2 by +27 pixels, even if both zeros were dragged after capture.
     m.w(SYS + 0x60, "I", 218)
     m.w(SYS + 0x120, "I", 284)
+    m.w(0x40076F34, "IiIi", 1_000_000, 180, 1_000_000, 266)
+    m.signals([[64*(hi if i%100 < duty else lo) for i in range(2000)]
+               for lo,hi,duty in ((200,280,25),(106,306,75))])
     for e in [1, 2]:
         m.w(0x42E61FF8 + 0x70, "B", e)
         m.run(0x52280)
-    assert m.r(SYS + 0x60, "I") == m.r(SYS + 0x120, "I") == 251 and m.r(SYS + 0x27E, "H") == 237
+    assert (m.r(SYS + 0x60, "I"), m.r(SYS + 0x120, "I"), m.r(SYS + 0x27E, "H")) == (191, 311, 270 + 27)
     m.w(SYS + 0x28, "B", 1)
     m.w(SYS + 0x27A, "B", 1)
     m.w(SYS + 8, "H", 800)
@@ -382,8 +405,19 @@ def trigger():
 
 def indicators():
     m = rig(watch=True)
-    rf = bytes(m.mem.mem_read(0x43062718, 48))
-    assert rf.count(b"<2DT") == 2 and rf.count(b"71.2us") == 2, rf
+    rf = p["rfCache"]
+    assert m.r(rf+16, "I") == m.r(rf+20, "I") == 2  # unresolved step
+    assert m.r(rf+112, "I") == m.r(rf+116, "I") == 6  # sine, no plateaux
+    m.scene(11)
+    assert m.tap(150, 210)
+    m.scene(5)
+    m.ui()
+    assert m.r(rf+112, "I") == m.r(rf+116, "I") == 1
+    for pos in (96,104):
+        near(m.r(rf+pos, "d")/1e6, math.asin(.8)*.4/math.pi, .0005)
+    m.scene(11)
+    assert m.tap(58, 210)
+    m.scene(5)
     # Keep every pixel under the former overlay intact at normal and low charge.
     row = b"\xa5\x5a" * 170
     starts = [VRAM + (y * 1022 + 762) * 2 for y in range(49, 76)]
@@ -394,29 +428,44 @@ def indicators():
         m.w(tick, "I", m.r(tick, "I") + 800)
         m.ui()
         assert all(m.mem.mem_read(addr, len(row)) == row for addr in starts)
-    assert not any(block[DISK + 0x43061C96 - EXT : DISK + 0x43061EB8 - EXT])
+    assert b"<2DT" not in block[DISK:DISK+END-EXT]
     assert b"Battery on plot" not in panel and "Заряд на графике".encode() not in panel
     m.scene(6)
-    for x, want in [(460, 1), (636, 0)]:
-        assert m.tap(x, 215) and not m.tap(x, 315)
-        assert value(m, "rfOff") == want
-    print("Rise/fall numeric and <2DT indicators, no plot battery readout or switch OK")
+    for x in (460, 636):
+        assert m.tap(x, 215) and m.tap(x, 310)
+        assert not m.tap(x, 311) and not m.tap(x, 445)
+        assert not m.writes and value(m, "rfOptions") == 15
+    m.scene(11)
+    for want in (14, 15):
+        assert m.tap(612, 80)
+        assert value(m, "rfOptions") == want
+    m.scene(16)
+    for mode in (1, 2, 3, 0):
+        assert m.tap(112+76*mode, 302)
+        assert m.r(0x43BE1000, "I") == (2 if mode else 0)
+    assert not m.writes and value(m, "rfOptions") == 15
+    print("Rise/fall numeric, plateau and sparse flags, no plot battery readout or switch OK")
 
 
 def restore():
     m = rig()
+    m.scene(11)
+    for x in (612, 697):
+        for y in (80, 310):
+            assert m.tap(x,y)
+    assert not value(m, "rfOptions")
     m.scene(6)
-    m.tap(450, 215)
     m.tap(630, 118)
     assert value(m, "resumeOn") == 1 and m.writes == ["/T4RUN1.CFG"]
     # The retired plot battery flag in a valid T4 setup must not cause
     # a write or change the remaining R/F switch.
     cfg = bytearray(m.files["/T4RUN1.CFG"])
     cfg[28] |= 2
+    cfg[29] = 0  # old T4 padding
     struct.pack_into("<I", cfg, 64, zlib.crc32(cfg[:64]))
     legacy = rig({"/T4RUN1.CFG": bytes(cfg)})
     legacy.ui()
-    assert value(legacy, "resumeOn") and value(legacy, "rfOff") and not legacy.writes
+    assert value(legacy, "resumeOn") and not value(legacy, "rfOptions") and not legacy.writes
     m.scene(5)
     m.w(SYS + 0x41, "B", 6)
     m.w(tick, "I", 7100)
@@ -437,7 +486,7 @@ def restore():
     assert len(m.writes) == 2
     m = rig(m.files)
     assert m.r(SYS + 0x41, "B") == 6 and m.r(GEN0, "I") == 570 and m.r(g["gen_enabled"], "I") == 0
-    assert value(m, "rfOff") == 1 and not m.writes
+    assert value(m, "rfOptions") == 0 and not m.writes
     dup = m.files.copy()
     dup["/T4RUN0.CFG"] = bytes(len(dup["/T4RUN0.CFG"]))
     alt = rig(dup)
@@ -460,7 +509,8 @@ def bode():
     for a in [0x3EF1C, 0x34454, 0x3CF0C]:
         m.stub(a, m.service)
     m.w(g["gen_enabled"], "I", 1)
-    m.run(0x3F034)
+    m.action("bode_enter")
+    assert m.r(g["gen_enabled"], "I") == 0 and m.events[-1] == 0x4D18C
     m.w(GEN0, "I", 38425)
     m.w(TOUCH + 4, "hh", 85, 25)
     m.w(TOUCH + 12, "BB", 2, 0)
@@ -592,7 +642,8 @@ def automatic():
     for _ in range(2):
         m.wizardTap(550, 96)
     assert value(m, "inputMode") == 2
-    m.wizardTap(420, 232)
+    assert m.wizardTap(420, 232) and stage(m) == 9 and not value(m, "armed")
+    assert m.wizardTap(810, 278)
     assert stage(m) == 6 and m.r(g["gen_enabled"], "I") == 0
     gen_pair(m, 5, -6)
     for _ in range(2):
@@ -806,7 +857,7 @@ def syscal():
 
 
 if __name__ == "__main__":
-    print("T8 SHA256", sha(block))
+    print("T10 SHA256", sha(block))
     for check in (
         loader,
         meter,
@@ -823,4 +874,4 @@ if __name__ == "__main__":
         syscal,
     ):
         check()
-    print("All T8 emulator checks passed. No physical peripheral was exercised.")
+    print("All T10 panel checks passed. No physical peripheral was exercised.")

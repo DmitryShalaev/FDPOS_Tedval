@@ -3,6 +3,153 @@
 .syntax unified
 .arm
 
+/* FatFs 8.3 names are already compacted in FILINFO.altname. The
+   extension case bit in DIR_NTRes starts after the actual dot, which
+   can be at any position 1..8. Long names and exFAT bypass this code. */
+.section .fat_name,"ax"
+    mov r0, #0
+    mov r1, #8
+    add r3, r7, #13
+    add ip, r7, #26
+    ldr r6, [r4, #0x3c]
+    ldrb r8, [r6, #12]
+1:
+    ldrb r2, [r3], #1
+    cmp r2, #0
+    beq 0x40058ecc
+    cmp r2, #46
+    moveq r1, #16
+    sub lr, r2, #65
+    cmp lr, #26
+    bhs 2f
+    tst r1, r8
+    addne r2, r2, #32
+2:
+    strb r2, [ip], #1
+    add r0, r0, #1
+    b 1b
+
+/* Scan only regular files in the root. Preserve the existing first-dot
+   rule and literal "iso". r8 starts at 1. Once the directory is closed
+   no further f_readdir may clobber the size or name of a candidate. */
+.section .iso_directory,"ax"
+    bl 0x4005aa2c
+    cmp r0, #0
+    bne 0x4004f570
+.Lnext_file:
+    add r1, sp, #64
+    add r0, sp, #352
+    bl 0x4005ab48
+    cmp r0, #0
+    bne .Lclose_dir
+    ldrb r0, [sp, #90]
+    cmp r0, #0
+    beq .Lclose_dir
+    cmp r0, #46
+    beq .Lnext_file
+    ldrb r0, [sp, #76]
+    tst r0, #0x18
+    bne .Lnext_file
+    add r1, sp, #91
+    mov r3, #251
+.Ldot:
+    ldrb r0, [r1], #1
+    cmp r0, #0
+    beq .Lnext_file
+    cmp r0, #46
+    beq .Lext
+    subs r3, r3, #1
+    bne .Ldot
+    b .Lnext_file
+.Lext:
+    ldrb r0, [r1]
+    cmp r0, #105
+    ldrbeq r0, [r1, #1]
+    cmpeq r0, #115
+    ldrbeq r0, [r1, #2]
+    cmpeq r0, #111
+    ldrbeq r0, [r1, #3]
+    cmpeq r0, #0
+    bne .Lnext_file
+    mov r8, #0
+.Lclose_dir:
+    add r0, sp, #352
+    bl 0x4005ab20
+    orrs r0, r0, r8
+    bne 0x4004f570
+    mov r2, #1
+    add r1, sp, #90
+    add r0, sp, #432
+    bl 0x40059b8c
+    cmp r0, #0
+    bne 0x4004f570
+    b 0x4004f23c
+
+/* ACQ is the rate of one input, before software interpolation. The old
+ * expression summed both channels, then multiplied by 100/95. No other
+ * part of the instrument used that number to time a sample. */
+.section .acq_rate,"ax"
+    add r0, sp, #0x18
+    add r1, sp, #0x10
+    add ip, sp, #0x20
+    str r0, [sp, #8]
+    str r1, [sp, #4]
+    str ip, [sp]
+    ldr r2, [r5, #0x538]
+    ldr r3, [r5, #0x53c]
+    mov r0, #8
+    bl 0x400301e0
+    /* value_si_scale drops half a unit at the fourth significant digit.
+     * The only five-digit mantissa in the fixed acquisition tables is
+     * 11875 (1.1875, 11.875 or 118.75 in the chosen unit). */
+    ldr r2, [sp, #0x20]
+    movw r3, #1187
+    cmp r2, r3
+    ldreq r1, [sp, #0x10]
+    movweq r2, #11875
+    addeq r1, r1, #1
+    streq r1, [sp, #0x10]
+    streq r2, [sp, #0x20]
+    b 0x4001b84c
+
+/* The two stock channel buttons have already toggled the enable byte.
+ * The current editing target can now be off (even when re-enabling one
+ * input after both were off). Select the sole visible input only here.
+ * Retain the user's explicit CH selection everywhere else, including
+ * Math, hidden traces, and XY, which can force the inputs back on. */
+.section .toggle_ch1,"ax"
+    bl on_channel_toggle
+.section .toggle_ch2,"ax"
+    bl on_channel_toggle
+/* Tail between the last .math_heat linker stub and the first unpacked
+ * GB glyph at 0x40000040 + 0xea0 * 28 in Tedval 0.2.7. */
+.section .channel_target,"ax"
+.global on_channel_toggle
+on_channel_toggle:
+    ldrb r2, [r1, #0x652]       /* replaced instruction, result for stock CMP */
+    cmp r2, #0
+    bxne lr
+    ldrb r3, [r1, #0x664]
+    cmp r3, #1
+    bxhi lr
+    ldrbeq ip, [r1, #0x102]
+    ldrbne ip, [r1, #0x3e]
+    cmp ip, #0
+    bxne lr
+    eor r3, r3, #1
+    ldr ip, =0x40017254         /* math_trace_hidden_mask */
+    ldrb ip, [ip]
+    lsr ip, ip, r3
+    tst ip, #1
+    bxne lr
+    cmp r3, #0
+    ldrbeq ip, [r1, #0x3e]
+    ldrbne ip, [r1, #0x102]
+    cmp ip, #1
+    strbeq r3, [r1, #0x664]
+    bx lr
+.ltorg
+
 /* The factory time/frequency scaler returns with uninitialized decimal and
  * prefix fields for magnitudes >= 10^14. Extend its existing 10 ms path,
  * including the sign and trailing-zero handling, to the slowest timebase. */
@@ -16,23 +163,134 @@
 .section .cursor_kv,"ax"
     .word 0x400328e0
 
-/* The stock 32-bit block routines take a byte count. Both full LCD buffers
+/* Preserve the native XY/Roll guards, cursor geometry and row painter.
+   The former calculation leaves r8 = 0x802 and selects text mode 2. */
+.section .cursor_data,"ax"
+    bl cursor_values
+    b .Lcursor_finish
+.section .cursor_math,"ax"
+    push {r4,lr}
+    bl cursor_math
+    pop {r4,pc}
+.global stock_cursor_scale
+.type stock_cursor_scale,%function
+stock_cursor_scale:
+    b 0x400301e0
+.Lcursor_finish:
+    mov r0, r6          /* native SYS pointer loaded at 0x400317ac */
+    bl cursor_top
+    str r0, [sp, #4]    /* panel origin used by every label and value */
+    movw r8, #0x802
+    mov r0, #2
+    b 0x40031a3c
+/* Retain the A32 entries used by stock panel backgrounds, measurement
+   rows and the touch check. All three use the same origin and spacing. */
+.section .cursor_spacing,"ax"
+    push {r4,lr}
+    bl cursor_rows
+    pop {r4,pc}
+.section .cursor_bottom,"ax"
+    push {r4,lr}
+    bl cursor_end
+    pop {r4,pc}
+/* Retain both A32 entries for physical and Math measurements. */
+.section .measure_edges,"ax"
+    b .Lmeasure_draw
+.section .measure_rows,"ax"
+.Lmeasure_draw:
+    push {r4,lr}
+    mov r0, #0
+    mov r1, #0
+    bl measure_rows
+    pop {r4,pc}
+/* Retain the factory formatter. Only change the origin of text alongside
+   the left arrows. Header x is the existing local at sp+12. */
+.section .cursor_fill,"ax"
+    bl cursor_row_fill
+.section .cursor_hpos,"ax"
+    bl cursor_time_origin
+.section .cursor_vpos,"ax"
+    bl cursor_volt_origin
+
+.section .cursor_bridges,"ax"
+.thumb
+.global cursor_row_fill
+.thumb_func
+cursor_row_fill:
+    push {r4,lr}
+    bl cursor_fill
+    str r0,[sp,#20]
+    pop {r4,pc}
+.balign 4
+.global cursor_time_origin
+.thumb_func
+cursor_time_origin:
+    push {r4,lr}
+    ldr r0,[sp,#12]
+    add r0,r7
+    lsl r1,r7,#2
+    bl cursor_x
+    subs r0,#8
+    pop {r4,pc}
+.balign 4
+.global cursor_volt_origin
+.thumb_func
+cursor_volt_origin:
+    push {r0-r3,r4,lr}
+    mov r0,r1
+    mov r1,r2
+    bl cursor_x
+    str r0,[sp]
+    pop {r0-r3,r4,lr}
+    ldr ip,=0x4003270c
+    bx ip
+.ltorg
+.arm
+.section .cursor_h1,"ax"
+    bl cursor_units
+.section .cursor_h2,"ax"
+    bl cursor_units
+.section .cursor_dt,"ax"
+    bl cursor_units
+.section .cursor_df,"ax"
+    bl cursor_units
+/* Only coincident cursors have a zero reciprocal in the supported range.
+   A dash replaces the value and the unit, with the original D-F label. */
+.section .cursor_df_text,"ax"
+    ldrd r2, r3, [sp, #0x20]
+    orrs ip, r2, r3
+    ldrb ip, [sp, #0x14]
+    str ip, [sp]
+    uxth r0, r10
+    ldrh r1, [sp, #0x1c]
+    beq 1f
+    bl 0x4002d6f8
+    b 0x400321b0
+1:  adr r2, 2f
+    bl 0x4002ce7c
+    mov r0, #2
+    bl 0x4002dc40
+    b 0x40032244
+2:  .asciz "--"
+    .balign 4
+
+/* The block routines count halfwords (copy) and words (clear). Both LCD buffers
  * are word-aligned, disjoint, and the length is a multiple of 16. Keep the
  * existing fb_present epilogue and its cache maintenance call unchanged. */
 .equ FRAME_BYTES, 1022 * 600 * 2
 .section .frame_copy,"ax"
-    movw r2, #:lower16:FRAME_BYTES
-    movt r2, #:upper16:FRAME_BYTES
+    movw r2, #:lower16:(FRAME_BYTES/2)
+    movt r2, #:upper16:(FRAME_BYTES/2)
     sub sp, sp, #4
     ldr r1, [pc, #224]          /* 0x40034524, scene */
     ldr r0, [pc, #212]          /* 0x4003451c, LCD */
-    bl 0x40035724               /* memcpy */
+    bl 0x40035728               /* aligned halfwords */
 .section .frame_clear,"ax"
-    movw r2, #:lower16:FRAME_BYTES
-    movt r2, #:upper16:FRAME_BYTES
+    movw r2, #:lower16:(FRAME_BYTES/4)
+    movt r2, #:upper16:(FRAME_BYTES/4)
     mov r1, #0
     ldr r0, [r0]
-    b 0x400356e4                /* memset */
+    b 0x4003570c                /* aligned words */
 
 /* Stock took 6x5 samples for every preview pixel but divided by about
  * 21.9. The right edge wrapped to the next scanline, including one read
@@ -142,159 +400,102 @@
 .equ RECORDS, SYS + 0xd744
 .equ LENGTH, SYS + 0x3da53c
 
-/* Screenshots and waveforms share one in-RAM list, ID and scratch
- * bitmap. A full table used to leave the last ID in place, so the next
- * Save opened an existing file with CREATE_ALWAYS. Both callers have
- * their own normal return path for cancelling a failed save. */
-.macro reserve_file capacity, cancel
+/* Both gallery types share the list and the preallocated preview cache.
+   Keep the installed ARM ABI, including the two Save cancellation paths. */
+.macro gallery name, fn, a=-1, b=-1
+    .section .\name,"ax"
+    .balign 4
+    .if \a >= 0
+    mov r0, #\a
+    .endif
+    .if \b >= 0
+    mov r1, #\b
+    .endif
     push {r4, lr}
-    ldr r0, =SYS + \capacity
-    bl find_file_id
+    blx \fn
+    pop {r4, pc}
+.endm
+
+gallery screen_index, galleryLoad, 0
+.global galleryOwner
+galleryOwner:
+    .byte 0
+.global galleryPartial
+galleryPartial:
+    .byte 0
+    .balign 4
+gallery wave_index, galleryLoad, 1
+gallery screen_publish, gallerySave, 0
+gallery wave_publish, gallerySave, 1
+.section .wave_ui_open,"ax"
+    blx galleryOpen
+.section .screen_saved,"ax"
+    beq screen_error
+.section .wave_saved,"ax"
+    beq wave_error
+.section .screen_done,"ax"
+    bl screen_save_index
+.section .wave_done,"ax"
+    bl wave_save_index
+.section .gallery_errors,"ax"
+screen_save_index:
+    push {r4,lr}
+    bl 0x40034920
+    pop {r4,lr}
+    cmp r0, #0
+    bxne lr
+screen_error:
+    bl 0x40034284
+    mov r0, #0
+    blx galleryAlert
+    b 0x400350ec
+wave_save_index:
+    push {r4,lr}
+    bl 0x4003596c
+    pop {r4,lr}
+    cmp r0, #0
+    bxne lr
+wave_error:
+    bl 0x40034284
+wave_full:
+    mov r0, #0
+    blx galleryAlert
+    b 0x400361c0
+gallery screen_path, galleryPath, -1, 0
+gallery wave_path, galleryPath, -1, 1
+gallery screen_delete, galleryRemove, 0, 1
+gallery wave_delete, galleryRemove, 1, 1
+gallery screen_prune, galleryRemove, 0, 0
+gallery wave_prune, galleryRemove, 1, 0
+gallery screen_read, galleryBitmap, 0
+gallery screen_current, galleryBitmap, 1
+gallery wave_read, galleryWave, 0
+gallery wave_current, galleryWave, 1
+gallery_return:
+    push {r4, lr}
+    blx galleryReturn
+    pop {r4, pc}
+.section .wave_return,"ax"
+    b gallery_return
+gallery wave_write, galleryWrite
+gallery wave_preview, galleryPreview
+gallery wave_decode, galleryDecode
+gallery wave_encode, galleryEncode
+
+.macro reserve_file wave, cancel
+    push {r4, lr}
+    mov r0, #\wave
+    blx galleryReserve
     pop {r4, lr}
     cmp r0, #0
     bxne lr
     b \cancel
 .endm
-
 .section .screen_slot,"ax"
-    reserve_file 0x754, 0x400350ec
-find_file_id:
-    ldr r1, =index_failed
-    ldrb r1, [r1]
-    cmp r1, #0
-    bne .Lno_id
-    ldrh r1, [r0]
-    cmp r1, #2
-    blo .Lno_id
-    ldr r0, =SYS + 0xfa0
-    ldrh r3, [r0]
-    sub ip, r1, #1
-    cmp r3, ip
-    bhs .Lno_id
-    ldr r2, =SYS + 0x8924
-    mov r4, #0
-    mov ip, r1
-.Lclear_id:
-    subs ip, ip, #1
-    strb r4, [r2, ip]
-    bne .Lclear_id
-    add r0, r0, #6
-    mov r4, #1
-    cmp r3, #0
-    beq .Lfree_id
-.Lmark_id:
-    ldrh ip, [r0], #2
-    cmp ip, r1
-    bhs .Lno_id
-    strb r4, [r2, ip]
-    subs r3, r3, #1
-    bne .Lmark_id
-.Lfree_id:
-    ldrb ip, [r2, r4]
-    cmp ip, #0
-    addne r4, r4, #1
-    bne .Lfree_id              /* count < capacity - 1 guarantees a hole */
-    ldr r0, =CAP_ID
-    strh r4, [r0]
-    bx lr
-.Lno_id:
-    mov r0, #0
-    bx lr
-.ltorg
-
-/* Each factory index is a count followed by capacity halfwords. Read
- * both fields consecutively. A failed or truncated load hides the old
- * entries and prevents overwriting the files until a successful reload. */
-.macro load_index capacity, create, resume
-    ldr r1, =index_failed
-    mov r2, #0
-    strb r2, [r1]
-    cmp r0, #4
-    cmpne r0, #5
-    beq 1f
-    ldr r1, =SYS + \capacity
-    ldrh r1, [r1]
-    bl read_index
-    b \resume
-1:  bl \create
-    b \resume
-.endm
-.section .screen_index,"ax"
-    load_index 0x754, 0x400347a0, 0x400348f4
-index_failed:
-    .word 0
-index_guard:
-    ldrb r2, index_failed
-    cmp r2, #0
-    popne {r4, pc}
-    mov r2, #3
-    bx lr
-.ltorg
-.section .wave_index,"ax"
-    load_index 0x756, 0x400357ec, 0x40035940
-read_full:
-    push {r2-r4, lr}
-    add r3, sp, #4
-    bl 0x40059f7c
-file_check:
-    ldm sp, {r2, r3}
-    cmp r0, #0
-    cmpeq r2, r3
-    movne r0, #1
-    pop {r2-r4, pc}
-.ltorg
+    reserve_file 0, screen_error
 .section .wave_slot,"ax"
-    reserve_file 0x756, 0x400361c0
-read_index:
-    mov r2, sp
-    push {r4-r6, lr}
-    mov r4, r2
-    mov r6, r1
-    ldr r5, =SYS + 0xfa0
-    cmp r0, #0
-    bne .Lbad_index
-    movw ip, #10000
-    cmp r6, ip
-    movhi r0, #1
-    bhi .Lend_index
-    mov r0, r4
-    mov r1, r5
-    mov r2, #2
-    bl read_full
-    cmp r0, #0
-    bne .Lend_index
-    ldrh r2, [r5]
-    cmp r2, r6
-    movhi r0, #1
-    bhi .Lend_index
-    mov r0, r4
-    add r1, r5, #6
-    lsl r2, r6, #1
-    bl read_full
-.Lend_index:
-    mov r6, r0
-    mov r0, r4
-    bl 0x4005a694
-    orrs r0, r0, r6
-    popeq {r4-r6, pc}
-.Lbad_index:
-    ldr r1, =index_failed
-    mov r0, #1
-    strb r0, [r1]
-    mov r0, #0
-    strh r0, [r5]
-    strh r0, [r5, #6]
-    pop {r4-r6, pc}
-.ltorg
+    reserve_file 1, wave_full
 
-.section .screen_guard,"ax"
-    bl index_guard
-.section .wave_guard,"ax"
-    bl index_guard
-.section .screen_open_error,"ax"
-    nop
-.section .wave_open_error,"ax"
-    nop
 .section .screen_drop,"ax"
 drop_file:
     cmp r0, #0
@@ -305,11 +506,6 @@ drop_file:
     cmp r2, ip
     bxhi lr
     b drop_by_id
-write_full:
-    push {r2-r4, lr}
-    add r3, sp, #4
-    bl 0x4005a1d4
-    b file_check
 cache_tile:
     /* Each cached tile includes the two header halfwords. */
     add r2, r2, #2
@@ -322,71 +518,13 @@ cache_tile:
     bl cache_tile
 .section .wave_tile,"ax"
     bl cache_tile
-.section .wave_write,"ax"
-    ldr r2, =SYS + 0x774
-    ldr r1, =SYS + 0x360404
-    mov r0, sp
-    ldr r2, [r2]
-    bl write_full
-    cmp r0, #0
-    moveq r4, #1
-    mov r0, sp
-    bl 0x4005a694
-    cmp r0, #0
-    movne r4, #0
-    b 0x400357e0
-.ltorg
+.section .wave_space,"ax"
+    blx gallerySpace
+    cmp r0, #1
+    nop
+.section .bmp_create,"ax"
+    mov r2, #7                /* FA_CREATE_NEW never overwrites an orphan */
 
-/* The screenshot browser draws every tile using one common size.
- * A missing, incomplete or malformed thumbnail gets a blank tile. */
-.section .screen_read,"ax"
-    push {r4-r6, lr}
-    sub sp, sp, #592
-    ldr r4, =SYS + 0x109684
-    ldr r5, =(138 << 16) | 203
-    movw r6, #(203 * 138 * 2)
-    mov r0, sp
-    ldr r1, =SYS + 0x88c0
-    mov r2, #1
-    bl 0x40059b8c
-    cmp r0, #0
-    bne .Lblank_tile
-    mov r0, sp
-    mov r2, #70
-    mov r3, #0
-    bl 0x4005a6cc
-    cmp r0, #0
-    bne .Lbad_tile
-    mov r0, sp
-    mov r1, r4
-    mov r2, #4
-    bl read_full
-    cmp r0, #0
-    ldreq r0, [r4]
-    cmpeq r0, r5
-    bne .Lbad_tile
-    mov r0, sp
-    add r1, r4, #4
-    mov r2, r6
-    bl read_full
-    cmp r0, #0
-    bne .Lbad_tile
-    mov r0, sp
-    bl 0x4005a694
-    b .Ltile_done
-.Lbad_tile:
-    mov r0, sp
-    bl 0x4005a694
-.Lblank_tile:
-    str r5, [r4]
-    add r0, r4, #4
-    mov r1, #0
-    mov r2, r6
-    bl 0x400356e4
-.Ltile_done:
-    add sp, sp, #592
-    pop {r4-r6, pc}
-.ltorg
 
 /* Creation clears the number of BYTES subsequently written to the file.
  * The old routine copied twice that many bytes from address zero. */
@@ -430,7 +568,7 @@ cap_count:
     ldr ip, =SLOTS
     ldrh ip, [ip]
     ldrh r2, [r1, #6]
-    cmp r2, ip
+    cmp r2, ip, lsr #1          /* index slots count bytes, CAP records use halfwords */
     ldr r0, =cap_failed
     movhi ip, #1
     strbhi ip, [r0]
@@ -611,6 +749,13 @@ cap_write_checked:
     bl cap_read_checked
 .section .cap_save,"ax"
     bl cap_allocate
+/* The index publishes a new ID. Write and close the data file first.
+   On a failed write or close cap_write_guard suppresses publication.
+   The original, opposite order could put a phantom item in the browser. */
+.section .cap_first_data,"ax"
+    bl 0x40036d10
+.section .cap_publish,"ax"
+    b 0x40036c54
 .section .cap_index_write,"ax"
     bl cap_write_guard
 .section .cap_data_write,"ax"
@@ -670,45 +815,28 @@ cap_index_transfer:
     b 0x40036d80
 .ltorg
 
-/* A descending sawtooth reverses the rising waveform. Both original
- * loops started at index n, missing the first point and writing past n. */
-.section .ramp_down,"ax"
-    strh r4, [r2, #-2]
-.section .ramp_preview,"ax"
-    strh r3, [r2, #-2]!
-
-/* Keep the stock step count and integer step height, but distribute
- * samples across exactly that many levels in the DAC and the preview.
- * i / (n / steps) used to exceed the selected amplitude at the end. */
-.section .staircase,"ax"
-    sub r8, r0, #1
-    ldr r2, [r7, #52]
-    ldr r3, [r7, #76]
-    sub r3, r3, r2
-    movw r5, #0xfb6
-    add r5, r6, r5
-    bl .Lsteps
-    ldr r1, [sp]
-    ldr r2, [sp, #4]
-    mov r3, #0
-    add r5, r6, #14
-    bl .Lsteps
-    b 0x4004e0cc
-.Lsteps:
-    cmp r1, #0
-    bxeq lr
-    lsl r2, r2, #1
-    udiv r2, r2, r8
-    mov r9, r1
-    mov ip, #0
-.Llevel:
-    udiv r4, ip, r1
-    mla r4, r4, r2, r3
-    strh r4, [r5], #2
-    add ip, ip, r0
-    subs r9, r9, #1
-    bne .Llevel
-    bx lr
+/* GEN offset reserves the larger half on odd Vpp settings. DC has
+ * no AC component, even when the previous waveform had a large Vpp. */
+.section .gen_peak,"ax"
+    b amp_half
+.section .gen_ring,"ax"
+    b 0x4004d050                /* five cycles, same 5 MHz limit as Multi */
+.section .gen_source,"ax"
+    b gen_length
+.section .gen_wave,"ax"
+    ldr pc, [pc, #-4]
+    .word build_cycle
+amp_half:
+    ldrb r2, [r5, #-2]
+    cmp r2, #13
+    moveq r0, #0
+    addne r0, r0, #1
+    b 0x4004cfa0
+gen_length:
+    ldr lr, [r1, ip]
+    cmp lr, #2000
+    movhi lr, #0
+    b 0x4004d148
 
 /* Preserve the fixed FNIRSI container, embedded preview and bottom-up
  * RGB565 rows. Write the actual pixel byte count to biSizeImage and
@@ -758,7 +886,7 @@ cap_index_transfer:
     .balign 4
 .ltorg
 .section .bmp_write,"ax"
-    /* No seek needed after FA_CREATE_ALWAYS. Check for full volume
+    /* No seek needed after FA_CREATE_NEW. Check for full volume
      * (FR_OK with short write) and deferred errors on f_close. */
     mov r0, sp
     mov r1, r5
@@ -778,3 +906,294 @@ bmp_finish:
     cmp r0, #0
     movne r4, #0
     b 0x4005c5dc
+
+#include "plus/autoset.inc"
+
+.arm
+/* GT911 veneers keep both public register entry points, the physical
+   scheduler and the installed local/remote arbitration at 0x40049954. */
+.section .touch_write,"ax"
+    ldr ip,=touchWrite
+    bx ip
+.ltorg
+.section .touch_read,"ax"
+    ldr ip,=touchRead
+    bx ip
+.ltorg
+.section .touch_entry,"ax"
+    push {r4,r5,lr}
+    sub sp,sp,#12
+    ldr r0,[r0]
+    str r0,[r1]
+    blx touchSample
+    mov r4,r0,lsr #31
+    uxth r1,r0
+    ubfx r2,r0,#16,#15
+    b 0x40049954
+.global touchHeld, touchTick, touchBlocked
+touchHeld:    .word 0
+touchTick:    .word 0
+touchBlocked: .word 0
+
+/* Keep the factory floor(raw mean) and all ten native thresholds intact.
+   Only the System/USB voltage uses the complete sum and count. The short
+   path via 0x4004a490..0x4004a4a8 and 0x4004a2d0..304 uses only s0-s2. */
+.arm
+.fpu vfpv3-d16
+.section .power_mean,"ax"
+    b power_keep
+.section .power_reading,"ax"
+    b power_report
+.section .power_math,"ax"
+power_keep:
+    vmov s6,ip
+    vmov s7,r2
+    udiv r2,ip,r2
+    b 0x4004a490
+power_report:
+    ldr r3,=0x4004a4ac
+    cmp lr,r3
+    bne 0x40031a68       /* ordinary conversion without buffered samples */
+    push {r0-r2,lr}     /* same saved frame as capture_battery */
+    vcvt.f64.u32 d2,s6
+    vcvt.f64.u32 d3,s7
+    vdiv.f64 d2,d2,d3
+    vcvt.f64.f32 d3,s1  /* factory slope */
+    vmul.f64 d2,d2,d3
+    vldr s0,[r2]        /* offset and trim */
+    vcvt.f64.f32 d3,s0
+    vadd.f64 d2,d2,d3
+    vldr s0,[r2,#4]
+    vcvt.f64.f32 d3,s0
+    vadd.f64 d2,d2,d3
+    vcvt.s32.f64 s0,d2  /* retain whole-millivolt convention of 4a300 */
+    vmov r0,s0
+    b 0x40031a6c         /* call battery_commit, restore floor mV and CMP */
+.ltorg
+
+/* MS5351M. Release PE20/21, keep other PE bits (FPGA bus) intact.
+   Restore the original public entry points before and after Plus boot. */
+.arm
+.section .clock_init,"ax"
+    mov r3,#0
+    push {r3,lr}
+    ldr r0,=0x01c20890
+    mov r1,#20
+    mov r2,#0
+    bl 0x400631d4
+    ldr r0,=0x01c20890
+    mov r1,#21
+    mov r2,#0
+    pop {r3,lr}
+    b 0x400631d4
+.ltorg
+.section .clock_status,"ax"
+clockState:
+    .word 0,0,0,0,0,0,0,0,0,0
+.section .clock_acq,"ax"
+    mov r1,#0
+    ldr ip,=clockProgram
+    bx ip
+.ltorg
+.section .clock_gen,"ax"
+    mov r1,#1
+    ldr ip,=clockProgram
+    bx ip
+.ltorg
+.section .clock_arm,"ax"
+    b checkClock
+.section .clock_dac,"ax"
+    b checkDac
+.section .clock_util,"ax"
+checkClock:
+    ldr r0,=clockState
+    ldr r0,[r0,#16]
+    cmp r0,#0
+    beq 1f
+    push {r4,lr}
+    blx clockRecover
+    pop {r4,lr}
+    mov r1,#0
+    cmp r0,#0
+    ldrne r0,=0x40544e68
+    strbne r1,[r0,#0x38]
+    strbne r1,[r0,#0x279]
+    bxne lr
+1:  ldr r0,=jobState
+    ldr r0,[r0,#12]
+    bics r0,r0,#4
+    beq 2f
+    push {r4,lr}
+    blx jobRecover
+    ldr r0,=0x40544e68
+    mov r1,#0
+    strb r1,[r0,#0x38]
+    strb r1,[r0,#0x279]
+    pop {r4,pc}
+2:  ldr r0,=0x40544e68
+    b 0x400419e4
+checkDac:
+    ldr r0,=clockState
+    ldr r0,[r0,#20]
+    cmp r0,#0
+    ldreq r0,=jobState
+    ldreq r0,[r0,#12]
+    tsteq r0,#4
+    beq 1f
+    blx clockMute
+1:  mov r0,#0x31
+    b 0x4004ed8c
+.ltorg
+
+.arm
+/* Keep the original job writer, echo + validity checks, result and
+   adaptive timing. Both missing handshakes reach its failure exit. */
+.section .job_start,"ax"
+    ldr ip,=jobStart
+    bx ip
+.ltorg
+jobState:
+    .word 0,0,0,0,0,0
+.section .job_route,"ax"
+    b jobReady
+.section .job_ready,"ax"
+jobReady:
+    cmp r0,#0
+    beq 0x4004a134
+    b 0x4004a0f0
+.section .job_finish,"ax"
+    blx jobFinish
+.section .job_failed,"ax"
+    blx jobFailed
+
+.arm
+/* Use the stock encoders including v0.2.7's Math and order records.
+   Return zero to its config_load_fields hook only on an intact page. */
+.macro settingsPair id, number
+.section .cfg_save_\id,"ax"
+    mov r0,#\number
+    b configWrite
+.section .cfg_load_\id,"ax"
+    mov r0,#\number
+    b configRead
+.endm
+settingsPair b, 1
+settingsPair c, 2
+settingsPair d, 3
+settingsPair f, 5
+settingsPair g, 6
+.section .cfg_save_user,"ax"
+    mov r0,#0
+    b configWrite
+.section .cfg_load_user,"ax"
+    blx recordLoad
+.section .cfg_save_e,"ax"
+    mov r0,#4
+    b configWrite
+.section .cfg_load_e,"ax"
+    ldr ip,=recordFirst
+    bx ip
+configRead:
+    ldr ip,=recordLoad
+    bx ip
+configWrite:
+    ldr ip,=recordStore
+    bx ip
+.ltorg
+.global configState
+configState:
+    .word 0,0
+.section .cfg_reset,"ax"
+    mov r0,#0
+    b configReset
+configResume:
+    mov r0,#1
+configReset:
+    ldr ip,=recordReset
+    bx ip
+.ltorg
+.section .cfg_factory,"ax"
+    push {r4,r5,r6,lr}
+    blx recordCheck
+    ldr r5,[pc,#0x7c]
+    ldr r4,[pc,#0x110]
+    cmp r0,r4
+.section .cfg_resume,"ax"
+    bl configResume
+.section .cfg_buttons,"ax"
+    push {r4,r5,r6,lr}
+    blx recordButtons
+    cmp r0,#0
+    popeq {r4,r5,r6,pc}
+    /* Same 16-byte frame as push {r4,r5,lr} and sub sp,sp,#4. */
+    pop {r4,r5,r6,lr}
+    push {r4,r5,lr}
+    sub sp,sp,#4
+    cmp r0,#2
+    beq 0x4005594c
+    ldr r0,=0x42e64520
+    ldrh r1,[r0,#0x76]
+    ldrh r2,[r0,#0x7a]
+    add r4,r1,r2,lsr #1
+    ldrh r3,[r0,#0x78]
+    ldrh r1,[r0,#0x7c]
+    add r5,r3,r1,lsr #1
+    b 0x40055914
+.ltorg
+
+.arm
+.section .spi_reset,"ax"
+    mov r0,r8
+    blx spiReset
+    cmp r0,#0
+    popne {r4,r6,r7,r8,r9,pc}
+.section .spi_len,"ax"
+    b spiCpu
+.section .spi_xfer,"ax"
+spiCpu:
+    ldr ip,=spiTransfer
+    bx ip
+.ltorg
+.section .spi_save,"ax"
+    ldr ip,=spiWrite
+    bx ip
+.ltorg
+.section .spi_flag,"ax"
+    bl 0x40043874
+    bl checkUpdateFlag
+.section .spi_blocks,"ax"
+checkUpdateFlag:
+    cmp r0,#0
+    beq 0x40067574
+    bx lr
+
+.arm
+.macro numEntry section, fn
+.section .\section,"ax"
+    ldr ip,=\fn
+    bx ip
+.ltorg
+.endm
+numEntry key_open, numberReset
+numEntry key_char, numberAdd
+numEntry key_erase, numberErase
+numEntry key_sign, numberSign
+numEntry key_parse, numberParse
+.section .key_unit,"ax"
+    blx numberParse
+    cmp r0,#0
+    beq 0x4005ff70
+    b keyClose
+.section .key_open,"ax"
+keyClose:
+    add sp,sp,#4
+    pop {lr}
+    b 0x4005fb44
+
+.arm
+numEntry axis_entry, axisLimits
+numEntry axis_range, axisScale
+.section .axis_start,"ax"
+    pop {r4,r5,r6,lr}
+    ldr pc,=axisAuto
+.ltorg

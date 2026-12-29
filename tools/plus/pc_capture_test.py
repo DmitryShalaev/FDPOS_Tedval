@@ -243,6 +243,17 @@ def trigger_bias(image):
 
 
 def external(image):
+    # Widely separated inputs on the 1-2-5 ladder. Skip only ranges whose
+    # upper peak bound is below 30%, and keep the first new frame discarded.
+    t = Scope(image)
+    assert not t.pc("point", 10, 0, 0, 0)
+    for pair, want in [((12, 27), (4, 4)), ((12, 27), (7, 6)),
+                       ((5, 5), (7, 6)), ((122, 132), (7, 6))]:
+        t.record(*pair)
+        assert t.pc("poll") == (pair == (122, 132))
+        assert (t.r(SYS + 0x41, "B"), t.r(SYS + 0x105, "B")) == want
+    t.pc("end")
+    t.restored(True)
     t = Scope(image)
     assert not t.pc("point", 12000, 0, 0, 0)
     t.record()
@@ -273,6 +284,7 @@ def stability(image):
         assert t.pc("frame", METADATA)
         count, step, rate = struct.unpack("<IIQ", t.m.mem_read(METADATA + 8, 16))
         assert count // step >= 950 and rate >= hz * 4_000 * step
+        assert rate == t.r(SYS + 0x538, "Q") <= 475_000_000_000
 
     # CH1 noise on the 500/200 mV step would keep swapping between
     # ranges indefinitely. The first request for more headroom wins.
@@ -295,7 +307,7 @@ def failures(image):
                     (10, 5001, 0, 0), (10, 5000, 60001, 0), (10, 0, 0, 2)):
         assert t.pc("point", *request) < 0 and not t.pc("active")
         assert not t.programmed
-    for mode in ("timeout", "stop", "data", "slow", "gen", "cancel", "switch", "invalid"):
+    for mode in ("timeout", "stop", "data", "slow", "interpolated", "gen", "cancel", "switch", "invalid"):
         assert not t.pc("point", 1000, 500, 0, 0)
         if mode == "cancel":
             t.pc("end")
@@ -315,6 +327,8 @@ def failures(image):
                 t.w(SYS + 0x2C4, "I", 201000)
             elif mode == "slow":
                 t.w(SYS + 0x5A8, "Q", 2000000)
+            elif mode == "interpolated":
+                t.w(SYS + 0x5A8, "Q", t.r(SYS + 0x538, "Q") * 2)
             else:
                 t.w(t.gen_enabled, "I", 0)
             assert t.pc("poll") < 0, mode

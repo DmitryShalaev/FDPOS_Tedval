@@ -1,6 +1,7 @@
 // Compare the marker rasterizer in the installable ISO with the approved
 // 90 x 50 LCD crops. Run after build-math.py and build-simulator.py.
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -18,6 +19,7 @@ for (const name of ["ArmCore", "DisplayCPU"]) {
     assert.ok(start !== -1 && end !== -1);
     vm.runInContext(html.slice(start, end + endLine.length), decoder);
 }
+legacy.cpu(decoder);
 
 const map = read("build/math/math.map").toString();
 function address(name) {
@@ -26,7 +28,7 @@ function address(name) {
     return Number(row[1]);
 }
 const { modName } = JSON.parse(read("firmware.json"));
-const image = read("build/math/" + modName + ".iso");
+const image = read(legacy.image("build/math/" + modName + ".iso"));
 const buf = new ArrayBuffer(64 * 1024 * 1024);
 new Uint8Array(buf).set(image.subarray(0x51020, 0xe6800));
 const c = new decoder.DisplayCPU(new DataView(buf), new Map());

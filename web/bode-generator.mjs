@@ -19,7 +19,7 @@ export function offsetLimit(mv, limits = generatorLimits) {
 }
 
 export function driveSettings(config, limits = generatorLimits) {
-  if (config.external) return { mv: 0, offsetMv: 0 };
+  if (config.external || config.source === "external") return { mv: 0, offsetMv: 0 };
   const exact = v => Number.isFinite(v) && Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-8;
   const offset = config.offset === undefined ? 0 : config.offset;
   const mv = Math.round(config.vpp * 1000), offsetMv = Math.round(offset * 1000);

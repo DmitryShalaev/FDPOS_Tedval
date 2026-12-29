@@ -33,7 +33,7 @@ static struct {
     uint64_t pan;
     uint32_t zero[2], zoom[2], gen[4];
     uint16_t level, averages[2];
-    uint8_t values[sizeof defaults], tb, wave;
+    uint8_t values[sizeof defaults], tb, wave, frozen;
 } saved;
 static struct {
     uint32_t hz, vpp, frame, start_ms, settle_ms, last_ms;
@@ -55,9 +55,34 @@ static void apply_scope(uint8_t tb, uint64_t pan)
     CALL(0x4003e708); /* Native timing, front end and FPGA configuration. */
 }
 
+/* STOP and the last trigger visible in Normal/Single own both display
+ * arrays. Restore all history slots, not just segment zero. Keep the
+ * clock, IRQ fields, storage state, hardware shadows and FRAME live. */
+static void preserve_record(unsigned restore)
+{
+    static const struct { uint32_t address, bytes; } ranges[] = {
+        {0x40544e68u + 0x28, 0x5f0 - 0x28},   /* capture geometry and committed timebase */
+        {0x40544e68u + 0x868, 0xbb0 - 0x868}, /* sums, completed values, limits */
+        {0x40076f34u, 16},                     /* gain and zero for each bank */
+        {PC_CH1, 2 * (PC_CH2 - PC_CH1)}
+    };
+    _Static_assert(PC_FROZEN + (0x5f0-0x28) + (0xbb0-0x868) + 16 +
+                   2*(PC_CH2-PC_CH1) <= EVENT_DATA, "frozen PC record overlaps segments");
+    uint32_t p = PC_FROZEN;
+    for (unsigned i = 0; i < sizeof ranges / sizeof *ranges; i++) {
+        uint32_t a = ranges[i].address, n = ranges[i].bytes;
+        ((void (*)(uint32_t, uint32_t, unsigned))0x40035724u)(
+            restore ? a : p, restore ? p : a, n);
+        p += n;
+    }
+}
+
 static void start(uint32_t external)
 {
     point.mode = external ? EXTERNAL : INTERNAL;
+    saved.frozen = B(0x3c) || B(0x27a);
+    if (saved.frozen)
+        preserve_record(0);
     if (!external) {
         saved.wave = G(uint8_t, -2);
         for (unsigned i = 0; i < 4; ++i)
@@ -107,6 +132,8 @@ void pc_end(void)
     H(0x86e) = saved.averages[0];
     H(0x870) = saved.averages[1];
     B(0x3c) = saved.values[0];
+    if (saved.frozen)
+        preserve_record(1);
     point.mode = 0;
     point.ready = 0;
     CALL(0x4003cdc0);
@@ -209,7 +236,8 @@ int pc_point(uint32_t hz, uint32_t vpp_mv, uint32_t settle_ms, int32_t offset_mv
             return PC_CAPTURE_WAIT;
         gen_enabled = 1;
         CALL(0x4004d18c);
-        if (G(uint32_t, 0) != hz || G(uint32_t, 4) != vpp_mv || G(int32_t, 8) != offset_mv ||
+        if (!gen_enabled || OSC->failed[1] ||
+            G(uint32_t, 0) != hz || G(uint32_t, 4) != vpp_mv || G(int32_t, 8) != offset_mv ||
             G(uint8_t, -2) || BUSY || !pc_gen_valid(vpp_mv, offset_mv))
             return fail(PC_CAPTURE_GEN);
         /* A USB stop/reset can interrupt the native waveform builder. */
@@ -296,9 +324,13 @@ static int range(const struct pc_frame *f, unsigned k)
          * the smaller range. Noise near a 2.5x step could oscillate. */
         point.widened |= 1u << k;
         B(off) = gain - 1;
-    } else if (peak * 10 < mid * 3 && gain < 11 && !(point.widened & (1u << k)))
-        B(off) = gain + 1;
-    else
+    } else if (peak * 10 < mid * 3 && gain < 11 && !(point.widened & (1u << k))) {
+        /* 1-2-5 range ladder. Only skip an intermediate range when even
+           its largest possible gain would still be below 30% of full
+           scale. Keep both post-switch captures and all repeat frames. */
+        unsigned jump = peak * 100 < mid * 6 ? 3 : peak * 100 < mid * 12 ? 2 : 1;
+        B(off) = gain + jump > 11 ? 11 : gain + jump;
+    } else
         return !k && follow_bias(lo, hi);
     if (!k)
         point.level_set = 0;
@@ -330,7 +362,10 @@ int pc_poll(void)
         return PC_CAPTURE_WAIT;
     }
     struct pc_frame f;
-    if (!describe(&f) || B(0x5b0) != point.tb || f.count < 128 * f.step ||
+    /* A raw PC sweep must carry physical samples. Fail closed if a
+     * timebase change left a resampled grid or stale committed timing. */
+    if (!describe(&f) || B(0x5b0) != point.tb || f.rate_mhz != Q(0x538) ||
+        f.count < 128 * f.step ||
         f.rate_mhz < (uint64_t)point.hz * 4000 * f.step ||
         (uint64_t)f.count * point.hz * 1000 < 3 * f.rate_mhz)
         return fail(PC_CAPTURE_DATA);

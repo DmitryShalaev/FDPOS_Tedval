@@ -1,6 +1,7 @@
 // Exercise the stock and current ARM images, including replay of legacy SPI sectors.
 // Only the flash transport and unrelated calibration/hardware work are replaced.
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const {createHash} = require("node:crypto");
 const fs = require("node:fs");
@@ -26,6 +27,7 @@ assert.ok(vectorStart >= 0 && player.includes(vectorEnd, vectorStart));
 vm.runInContext(player.slice(vectorStart, player.indexOf(vectorEnd, vectorStart) + vectorEnd.length), emulator);
 
 const nm = path.join(root, "local/tools/arm-gnu-15.2.rel1/bin/arm-none-eabi-nm.exe");
+legacy.cpu(emulator);
 const symbolTable = execFileSync(nm, ["-n", path.join(root, "build/math/math.elf")], {encoding: "utf8"});
 function symbol(name) {
     const line = symbolTable.split(/\r?\n/).find(row => row.endsWith(" " + name));
@@ -188,7 +190,7 @@ function selectOrder(cpu, ids) {
 
 const {modName} = JSON.parse(read("firmware.json"));
 const originalIso = read("local/stock/DPOS350P-FNIRSI-2025619.iso");
-const modifiedIso = read("build/math/" + modName + ".iso");
+const modifiedIso = read(legacy.image("build/math/" + modName + ".iso"));
 const stock = newBoard(originalIso), mod = newBoard(modifiedIso);
 const profiles = [
     [0, 2, 1, 2000, 52, 4], [1, 1, 3, 500000, 361, 2], [1, 0, 2, 2000000000, 430, 3],
@@ -233,7 +235,7 @@ mod.cpu.write(mathFields[0][0],1,1);
 checkOrder(mod.cpu,whileOff,"Math on after edits");
 console.log("PASS Interleaved order, Math off/on, reselect, full 24 and 36 removals and native counts.");
 
-const native = [];
+const native = [], legacyPadding = [];
 for (let slot = 1; slot <= 5; slot++) {
     for (const board of [stock, mod]) {
         setNative(board.cpu, slot);
@@ -245,7 +247,15 @@ for (let slot = 1; slot <= 5; slot++) {
         assert.equal(board.cpu.read(cursor), nativeSize, "Stock serializer cursor after slot " + slot);
     }
     const original = stock.flash.get(slotAddress(slot)), modified = mod.flash.get(slotAddress(slot));
-    assert.deepEqual(modified.subarray(0, orderOffset), original.subarray(0, orderOffset));
+    legacyPadding.push(Buffer.from(original.subarray(nativeSize,orderOffset)));
+    if (legacy.plus) {
+        assert.deepEqual(modified.subarray(0,nativeSize),original.subarray(0,nativeSize));
+        const sum = (require("node:zlib").crc32(original.subarray(0,nativeSize)) ^ slotAddress(slot)) >>> 0;
+        const expected = Buffer.alloc(orderOffset-nativeSize,0xff);
+        for (const [j,x] of [0x31504644,~0x31504644,sum,~sum].entries())
+            expected.writeUInt32LE(x>>>0,320-nativeSize+j*4);
+        assert.deepEqual(modified.subarray(nativeSize,orderOffset),expected);
+    } else assert.deepEqual(modified.subarray(0, orderOffset), original.subarray(0, orderOffset));
     assert.deepEqual(modified.subarray(orderOffset,labelOffset),orderRecord(slot,profiles[slot-1],orders[slot-1]));
     assert.deepEqual(modified.subarray(labelOffset), extensions(slot, profiles[slot - 1]));
     native.push(getNative(stock.cpu));
@@ -292,6 +302,8 @@ mod.flash.set(address,saved);
 // the unchanged stock fields and the stale data in the shared SPI scratch page.
 function legacySector(offset, hex, sha256) {
     const record = Buffer.from(saved);
+    // The historical writer used its shared staging page, before DFP1.
+    if (legacy.plus) legacyPadding[0].copy(record,nativeSize);
     Buffer.from(hex, "hex").copy(record, offset);
     assert.equal(createHash("sha256").update(record).digest("hex"), sha256,
         "Legacy replay no longer matches the original 4096-byte sector");

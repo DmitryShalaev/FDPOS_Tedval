@@ -24,10 +24,10 @@ export const scopeActions = [
   { id: "zoom", x: 900, y: 24, key: "KeyZ" }
 ];
 
-// FDSS exposes the live LCD, not a menu ID. Only offer shortcuts when the
+// Keyboard commands require a live grid with all three toolbars. Check that the
 // native controls are visible. Pointer control remains available in all menus.
-export function isScopeScreen(pixels) {
-  if (pixels?.length !== 1022 * 600 * 2) return false;
+export function isScopeScreen(pixels, grid) {
+  if (grid === false || pixels?.length !== 1022 * 600 * 2) return false;
   const at = (x, y) => {
     const offset = 2 * (y * 1022 + x);
     return pixels[offset] | pixels[offset + 1] << 8;
@@ -36,6 +36,10 @@ export function isScopeScreen(pixels) {
   // System gear, white centre button, GEN and MOV labels.
   if (at(44, 13) !== 0xf79e || at(986, 185) !== 0xffff ||
       at(675, 560) !== 0xf991 || at(806, 567) !== 0x37f1) return false;
+
+  // A positive T10 reply excludes modal windows even if readouts occupy
+  // the same area. A missing reply requires the legacy colour check.
+  if (grid === true) return true;
 
   // Some modal panels keep all three bars intact. Sample the plot past
   // the cursor readout column. Even the small PC sweep banner covers

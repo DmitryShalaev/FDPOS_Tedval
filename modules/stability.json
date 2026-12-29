@@ -1,0 +1,9 @@
+{
+  "name": "DC STABILITY",
+  "outputs": [
+    {"label": "DC CH1", "expr": "dc1", "unit": "V", "digits": 5},
+    {"label": "RMS AC", "expr": "1000 * sqrt(max(0, rms1 * rms1 - dc1 * dc1))", "unit": "mV"},
+    {"label": "DC sigma", "expr": "1000 * sigma(dc1)", "unit": "mV"},
+    {"label": "DC span", "expr": "1000 * (highest(dc1) - lowest(dc1))", "unit": "mV"}
+  ]
+}

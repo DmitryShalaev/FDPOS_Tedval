@@ -19,21 +19,29 @@ NAMED_IMPORT = re.compile(
 )
 
 
-def module_url(name, parents=()):
+def module_url(name, parents=(), *, imports=None):
+    """Keep local imports as bare names when packaging a single shared import map."""
+    specifier = "@dpos350p/" + name
     if name in parents:
         raise ValueError(f"Circular dependency: {' -> '.join((*parents, name))}")
+    if imports is not None and specifier in imports:
+        return specifier
     source = (WEB / name).read_text(encoding="utf-8")
     remaining = NAMED_IMPORT.sub("", source)
     if re.search(r"\bimport\b|\bexport\s*(?:\*|\{[^}]*\}\s*from\b)", remaining):
         raise ValueError(f"Unsupported module import in {name}")
 
     def embed(match):
-        url = module_url(match[2], (*parents, name))
+        url = module_url(match[2], (*parents, name), imports=imports)
         return f'{match[1]}"{url}";'
 
     bundled = NAMED_IMPORT.sub(embed, source)
     payload = base64.b64encode(bundled.encode("utf-8")).decode("ascii")
-    return "data:text/javascript;charset=utf-8;base64," + payload
+    url = "data:text/javascript;charset=utf-8;base64," + payload
+    if imports is not None:
+        imports[specifier] = url
+        return specifier
+    return url
 
 
 def build(pages):

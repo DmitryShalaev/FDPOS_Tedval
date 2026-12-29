@@ -38,6 +38,33 @@ test("RLE overwrites a reused buffer without touching its neighbors", () => {
   assert.throws(() => decodeRle565(packed.subarray(3), frame), /Incomplete/);
 });
 
+test("RLE handles every tag, including overlapping input and output", () => {
+  const expected = new Uint8Array(FRAME_BYTES), encoded = [];
+  for (let tag=0, p=0; p<FRAME_BYTES; ++tag) {
+    const n = Math.min((tag & 127)+1, (FRAME_BYTES-p)/2);
+    const run = !!(tag & 128);
+    encoded.push((run?128:0) | (n-1));
+    for (let j=0; j<n; ++j) {
+      const pixel = (3419*tag + (run?0:97*j)) & 65535;
+      if (!run || j===0) encoded.push(pixel&255,pixel>>>8);
+      expected[p++] = pixel&255;
+      expected[p++] = pixel>>>8;
+    }
+  }
+  const packed = Uint8Array.from(encoded);
+  assert.deepEqual(decodeRle565(packed),expected);
+  for (const offset of [0,1,6,2048]) {
+    const storage = new Uint8Array(FRAME_BYTES+4).fill(42);
+    const frame = storage.subarray(2,-2);
+    frame.set(packed,offset);
+    const source = frame.subarray(offset,offset+packed.length);
+    assert.deepEqual(decodeRle565(source,frame),expected);
+    assert.equal(storage[1],42);
+    assert.equal(storage.at(-2),42);
+  }
+  assert.throws(()=>decodeRle565(new Uint16Array(packed)),/payload/);
+});
+
 test("aborting EP0 or Bulk stops further requests and releases the token", async () => {
   for (const [mode, stop] of [["ep0", 0x43], ["bulk", 0x45], ["lossless", 0x47]]) {
     const controller = new AbortController();

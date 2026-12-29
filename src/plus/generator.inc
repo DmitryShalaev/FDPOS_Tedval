@@ -10,6 +10,7 @@ typedef struct {
     Profile p;
     unsigned crc;
 } Record;
+_Static_assert(sizeof(Record) == 36, "T4 CAL layout");
 static const Profile identity = {0, 1000000, 0, 1000000, 0};
 static Record current, referenceZero;
 static Profile live, trial;
@@ -59,7 +60,8 @@ static void corrected(void)
         double u = off * (double)live.dcGain * 0.000001;
         int v = (int)(u + (u < 0 ? -0.5 : 0.5)) + live.dcBias + (dc ? 0 : live.acBias);
         G(int, 4) = effectiveAmp = clamp(dc ? amp : a, 0, G(int, 28));
-        int limit = G(int, 32), half = effectiveAmp / 2;
+        /* Reserve the larger half on odd Vpp settings. DC has no AC peak. */
+        int limit = G(int, 32), half = dc ? 0 : (effectiveAmp + 1) / 2;
         int lower = clamp(G(int, 44) + half, -limit, limit),
             upper = clamp(G(int, 40) - half, -limit, limit);
         G(int, 8) = effectiveOff = clamp(v, lower, upper);
@@ -84,6 +86,7 @@ int verify_stock(float a, float b, float c)
         S(unsigned char, 0x41) = 4;
         PROC(0x4003e708)();
         PROC(0x4004ed18)();
+        if (OSC->failed[0] || OSC->failed[1] || JOBS->invalid) return 0;
         int min = 2147483647, max = -2147483647;
         for (int j = 0; j < 3; j++) {
             ((void (*)(unsigned))0x40042cf0)(100);
@@ -111,22 +114,34 @@ int verify_stock(float a, float b, float c)
         rejected = 0;
     return ok;
 }
-__attribute__((noinline)) static int disk(int slot, void *r, unsigned size, int wr)
+/* Only a missing or malformed file can be treated as an empty journal
+   slot. An I/O error leaves the contents unknown. */
+__attribute__((noinline)) static int transferSlot(int slot, void *r, unsigned size, int wr)
 {
-    unsigned file[256], done = 0;
+    unsigned done;
     const char *name = slot >= 8   ? (slot == 8 ? "/T4RUN0.CFG" : "/T4RUN1.CFG")
                        : slot >= 6 ? (slot == 6 ? "/T4Z120.CAL" : "/T4Z121.CAL")
                        : slot >= 4 ? (slot == 4 ? "/T4ZCH20.CAL" : "/T4ZCH21.CAL")
                        : slot >= 2 ? (slot == 2 ? "/T4ZERO0.CAL" : "/T4ZERO1.CAL")
                        : slot      ? "/T4GEN1.CAL"
                                    : "/T4GEN0.CAL";
-    int (*open)(void *, const char *, int) = (void *)0x40059b8c;
-    int (*io)(void *, void *, unsigned, unsigned *) = (void *)(wr ? 0x4005a1d4 : 0x40059f7c);
-    int (*close)(void *) = (void *)0x4005a694;
-    if (open(file, name, wr ? 10 : 1))
+    /* An old valid prefix followed by another record is not a valid
+       journal slot. Read the extra byte into a private, aligned buffer. */
+    uint64_t tmp[SETUP_BYTES / 8 + 1];
+    if (size > SETUP_BYTES)
+        return -1;
+    unsigned err = rootFile(name, wr ? r : tmp, size + !wr, wr, &done);
+    if (err)
+        return !wr && err == 4 ? 0 : -1; /* FatFs FR_NO_FILE */
+    if (done != size)
         return 0;
-    int e = io(file, r, size, &done);
-    return close(file) == 0 && !e && done == size;
+    if (!wr)
+        ((void (*)(void *, const void *, unsigned))0x40035724u)(r, tmp, size);
+    return 1;
+}
+__attribute__((noinline)) static int disk(int slot, void *r, unsigned size, int wr)
+{
+    return transferSlot(slot, r, size, wr) == 1;
 }
 static int valid(const Record *r, int first)
 {
@@ -145,15 +160,17 @@ static int valid(const Record *r, int first)
            p->acGain >= 200000 && p->acGain <= 4000000 && p->dcBias >= -limit &&
            p->dcBias <= limit && p->acBias >= -limit - p->dcBias && p->acBias <= limit - p->dcBias;
 }
-static void readPair(int first, Record *latest)
+/* The best readable record remains useful at startup. Saving also
+   requires a complete read and the expected alternating slot order. */
+static int readPair(int first, Record *latest)
 {
     Record a, b;
-    int va = disk(first, &a, sizeof a, 0) && valid(&a, first);
-    int vb = disk(first + 1, &b, sizeof b, 0) && valid(&b, first);
-    if (va || vb)
-        *latest = vb && (!va || (int)(b.seq - a.seq) > 0) ? b : a;
-    else
-        *latest = (Record){0};
+    int ra = transferSlot(first, &a, sizeof a, 0);
+    int rb = transferSlot(first + 1, &b, sizeof b, 0);
+    int va = ra == 1 && valid(&a, first), vb = rb == 1 && valid(&b, first);
+    int useB = vb && (!va || (int)(b.seq - a.seq) > 0);
+    *latest = useB ? b : va ? a : (Record){0};
+    return ra >= 0 && rb >= 0 && (latest->seq & 1) == (unsigned)useB;
 }
 static void load(void)
 {
@@ -167,7 +184,11 @@ static int storePair(int first, Record *latest, Profile p)
     Record r = {0x31434750, latest->seq + 1, base(), p, 0}, v;
     r.crc = crc(&r, sizeof r - 4);
     int slot = first + (r.seq & 1);
-    if (!valid(&r, first) || !disk(slot, &r, sizeof r, 1) || !disk(slot, &v, sizeof v, 0) ||
+    /* A transient read fault at boot or a replaced card must not turn
+       the most recent correction into the next overwrite target. */
+    if (!valid(&r, first) || !readPair(first, &v) || v.magic != latest->magic ||
+        v.seq != latest->seq || v.crc != latest->crc ||
+        !disk(slot, &r, sizeof r, 1) || !disk(slot, &v, sizeof v, 0) ||
         !valid(&v, first) || v.seq != r.seq || v.crc != r.crc)
         return 0;
     *latest = r;
@@ -485,12 +506,12 @@ __attribute__((target("thumb"), noinline)) static int dcFit(int *gain, int *bias
     for (int i = 0; i < 5; i++)
         for (int j = i + 1; j < 5; j++) {
             int dy = y[j] - y[i], dx = x[j] - x[i];
-            if (dy < dx / 4 || dy > dx * 5)
+            if (4 * dy < dx || dy > dx * 5)
                 return 0;
-            slopes[n++] = (int)(1e6 * dx / dy + .5);
+            slopes[n++] = (1000000 * dx + dy / 2) / dy;
         }
     sort(slopes, 10);
-    *gain = (slopes[4] + slopes[5]) / 2;
+    *gain = (slopes[4] + slopes[5] + 1) / 2;
     for (int i = 0; i < 5; i++) {
         double off = x[i] - y[i] * (*gain * 1e-6);
         offsets[i] = (int)(off + (off < 0 ? -.5 : .5));
@@ -612,7 +633,7 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
             page = VERIFY;
             step = 0;
         } else if (step == 7) {
-            int dc = before[2] - before[0], ac = before[3] - before[4];
+            int ac = before[3] - before[4];
             if (ac < 500 || ac > 10000) {
                 rejectResponse(T("AC span", "Размах AC"), 2000, ac);
                 return;
@@ -625,12 +646,15 @@ __attribute__((target("thumb"), noinline)) static void record(int m)
             trial = (Profile){ext              ? 2
                               : inputMode == 0 ? 1
                                                : inputMode + 3,
-                              0, 0, 2000000000 / ac,
-                              (int)((before[1] - (before[3] + before[4]) / 2) * 2000.0 / dc)};
+                              0, 0, (2000000000 + ac / 2) / ac, 0};
             if (!dcFit(&trial.dcGain, &trial.dcBias)) {
                 rejectResponse(T("DC fit", "Расчёт DC"), 1000, before[2]);
                 return;
             }
+            /* The AC centre uses the same inverse slope as the DC fit.
+               Cancel its complete offset once, including half-mV centres. */
+            double bias = -(before[3] + before[4]) * (trial.dcGain * 0.0000005);
+            trial.acBias = (int)(bias + (bias < 0 ? -0.5 : 0.5)) - trial.dcBias;
             if (absval(trial.dcBias) > G(int, 32) || absval(trial.acBias + trial.dcBias) > G(int, 32)) {
                 rejectResponse(T("GEN offset limit", "Предел сдвига GEN"), G(int, 32),
                                absval(trial.dcBias) > G(int, 32) ? trial.dcBias
@@ -810,7 +834,7 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
     box(310, 4, 644, 403, 0x1083);
     fill(325, 98, 604, 1, KEY);
     lineText(323, 64, FG, T("GEN CALIBRATION", "Калибровка генератора"));
-    lineText(638, 64, PICK, "T8d");
+    lineText(638, 64, PICK, "Plus");
     button(731, 10, 104, T("Screenshot", "Снимок"));
     button(844, 10, 92, T("Exit", "Выход"));
     if (page == HOME) {
@@ -850,18 +874,35 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
                  T("SysCal rejected: generator response missing.",
                    "SysCal отклонена. Проверьте подключение GEN."));
     } else if (page == CONFIRM) {
-        lineText(327, 131, WARN, T("GEN output will turn on", "Включится выход GEN"));
-        text(332, 129, T("Disconnect the circuit under test.", "Отключите проверяемую схему от GEN."));
-        if (request == 0) {
-            text(332, 166, T("Connect GEN to", "Подключите GEN к"));
-            text(510, 166, inputName());
-            text(651, 166, T("Probe switch: 1x", "Щупы в положении 1x"));
-        } else
-            text(332, 166,
-                 T("Connect the reference meter to GEN.", "Подключите эталонный прибор к GEN."));
-        text(332, 203,
-             T("Test levels up to 1 V DC or 2 Vpp", "Уровни до 1 В по модулю или 2 В пик-пик"));
         key(327, 308, 194, 38, T("Cancel", "Отмена"), 0);
+        if (request == 2) {
+            lineText(327, 131, WARN, T("Save input zero?", "Сохранить ноль входа?"));
+            text(623, 84, inputName());
+            if (gen_enabled) {
+                text(332, 129, T("Turn off the GEN output first.", "Сначала выключите выход GEN."));
+                text(332, 166, T("Press Exit, then GEN 0 V.", "Нажмите Выход, затем GEN 0 В."));
+                return;
+            }
+            text(332, 124, T("Disconnect probes from GEN and all circuits.",
+                             "Отсоедините щупы от GEN и всех цепей."));
+            text(332, 159, T("Set probes to 1x. Short each tip to its own ground clip.",
+                             "Щупы 1x. Замкните каждый щуп на его общий провод."));
+            text(332, 194, T("A successful result will be saved automatically.",
+                             "После проверки ноль сохранится автоматически."));
+        } else {
+            lineText(327, 131, WARN, T("GEN output will turn on", "Включится выход GEN"));
+            text(332, 129,
+                 T("Disconnect the circuit under test.", "Отключите проверяемую схему от GEN."));
+            if (request == 0) {
+                text(332, 166, T("Connect GEN to", "Подключите GEN к"));
+                text(510, 166, inputName());
+                text(651, 166, T("Probe switch: 1x", "Щупы в положении 1x"));
+            } else
+                text(332, 166,
+                     T("Connect the reference meter to GEN.", "Подключите эталонный прибор к GEN."));
+            text(332, 203,
+                 T("Test levels up to 1 V DC or 2 Vpp", "Уровни до 1 В по модулю или 2 В пик-пик"));
+        }
         key(733, 308, 194, 38, T("Start", "Старт"), 1);
     } else if (fallback()) {
         text(332, 86, T("Check both inputs", "Проверьте оба входа"));
@@ -923,8 +964,9 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
         number(739, 111, fineZero);
         text(332, 133, T("mV/div", "мВ/дел"));
         number(393, 133, fineGain == 11 ? 5 : fineGain == 10 ? 10 : 20);
-        text(332, 154, T("Connect GEN to", "Подключите GEN к"));
-        text(495, 154, inputName());
+        text(332, 154, T("Remove shorts before connecting GEN.",
+                         "Снимите замыкание до подключения GEN."));
+        text(742, 154, inputName());
         button(332, 178, 194, "AUTO GEN");
     } else if (page == MEASURE || page == VERIFY) {
         text(332, 84,
@@ -1008,11 +1050,20 @@ __attribute__((target("thumb"), noinline)) static void drawWizard(void)
             "",
             "",
             T("Enter a measured value.", "Введите показание"),
-            T("Check input cable.", "Проверьте кабель GEN"),
+            runMode == 2 ? T("Check input shorts.", "Проверьте замыкание входов")
+                         : T("Check input cable.", "Проверьте кабель GEN"),
             T("Response invalid.", "Проверьте отклик"),
-            T("Storage error. Previous slot retained.", "Ошибка записи. Сохранён прошлый профиль.")};
+            T("Card error. Check corrections after restart.",
+              "Ошибка карты. После перезапуска проверьте поправки.")};
         text(332, canEdit() ? 327 : 348, msg[issue]);
     }
+}
+static void genKeys(void)
+{
+    fill(32, 358, 269, 126, PANEL);
+    key(49, 369, 114, 42, T("GEN 0 V", "GEN 0 В"), !gen_enabled);
+    key(170, 369, 114, 42, T("GEN On", "GEN Вкл."), gen_enabled);
+    button(49, 422, 235, T("GEN CAL", "Калибровка GEN"));
 }
 static void genPaint(void)
 {
@@ -1022,10 +1073,7 @@ static void genPaint(void)
         return;
     }
     if (!page) {
-        fill(32, 358, 269, 126, PANEL);
-        key(49, 369, 114, 42, T("GEN 0 V", "GEN 0 В"), !gen_enabled);
-        key(170, 369, 114, 42, T("GEN On", "GEN Вкл."), gen_enabled);
-        button(49, 422, 235, T("GEN CAL", "Калибровка GEN"));
+        genKeys();
         return;
     }
     /* A paint can occur several times for one acquisition. Use the same
@@ -1104,7 +1152,7 @@ __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
         }
     }
     if (canEdit()) {
-        if (page == FAILED && runMode != 2 && inside(x, y, 706, 353, 215)) {
+        if (page == FAILED && inside(x, y, 706, 353, 215)) {
             confirm(runMode);
             return 1;
         }
@@ -1127,7 +1175,7 @@ __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
         return 1;
     }
     if (page == CONFIRM) {
-        if (wizardHit(x, y, 738, 263, 194, 38))
+        if ((request != 2 || !gen_enabled) && wizardHit(x, y, 738, 263, 194, 38))
             start(request);
         else if (wizardHit(x, y, 332, 263, 194, 38))
             page = HOME;
@@ -1141,7 +1189,7 @@ __attribute__((target("thumb"), noinline)) static unsigned wizardTouch(void)
         else if (inside(x, y, 738, 178, 194))
             confirm(1);
         else if (inside(x, y, 332, 219, 194))
-            start(2);
+            confirm(2);
         else if (inside(x, y, 535, 219, 194) && current.p.source && current.base == base()) {
             Profile switched = current.p;
             switched.source = -switched.source;

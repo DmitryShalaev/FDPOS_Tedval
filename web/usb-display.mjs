@@ -1,4 +1,4 @@
-import { FRAME_BYTES, HEIGHT, WIDTH, decodeRle565 } from "./lcd.mjs?v=2b2d6135749c";
+import { FRAME_BYTES, HEIGHT, WIDTH, decodeRle565 } from "./lcd.mjs?v=e31878ddfd63";
 
 const DEVICE = { vendorId: 0x1209, productId: 0x0001 };
 const INFO = 0x40, BEGIN = 0x41, STATUS = 0x42, READ = 0x43, END = 0x44, START_BULK = 0x45;
@@ -11,6 +11,7 @@ export function chooseScope(usb) {
 
 async function receive(link, description, length, transfer, timeoutMs = 5000) {
   if (link.cancelled) throw new DOMException("Display session closed", "AbortError");
+  if (link.timedOut) throw new Error("USB transfer timed out. Reconnect and request a new frame.");
   let timer;
   try {
     const result = await Promise.race([
@@ -93,7 +94,10 @@ function snapshotState(reply, token) {
   }
   const speed = { 2: "USB Full Speed", 3: "USB High Speed" }[reply.getUint8(2)];
   const flags = reply.getUint8(3);
-  return { token: returnedToken, ready: state === 2, speed, hasTiming: !!(flags & 1), idleCapture: !!(flags & 2) };
+  // T10 attaches status to the completed image, even when the LCD has
+  // since changed. Older replies leave the decision to the image reader.
+  const grid = state === 2 && (flags & 4) ? !!(flags & 8) : undefined;
+  return { token: returnedToken, ready: state === 2, speed, grid, hasTiming: !!(flags & 1), idleCapture: !!(flags & 2) };
 }
 
 export async function readFrame(link, transport) {
@@ -110,20 +114,36 @@ export function waitForPoll(delay, signal) {
   });
 }
 
-// Read two clock snapshots while the viewer holds no capture token. Differences
-// are unsigned because both counters can roll over during the measurement.
+// The scope pauses TIMER0 during FPGA transfers. Time the same two EP0
+// requests on the host. Their midpoints approximate when the device sampled
+// each count. The two samples need not land at the same phase of a UI frame.
 export async function measureIdleCadence(link, signal) {
   const readClock = async () => {
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
+    const sent = performance.now();
     const data = await control(link, UI_CLOCK, 0, 8);
-    return { tick: data.getUint32(0, true), count: data.getUint32(4, true) };
+    const received = performance.now();
+    signal?.throwIfAborted();
+    return { tick: data.getUint32(0, true), count: data.getUint32(4, true),
+      host: (sent + received) / 2, rtt: received - sent };
   };
   // Let the UI finish the iteration containing the last warm-up capture.
   await waitForPoll(250, signal);
   const start = await readClock();
   await waitForPoll(1500, signal);
   const end = await readClock();
-  return { intervals: (end.count - start.count) >>> 0, elapsedMs: (end.tick - start.tick) >>> 0 };
+  const intervals = (end.count - start.count) >>> 0;
+  const deviceElapsedMs = (end.tick - start.tick) >>> 0;
+  if (intervals > 0x7fffffff || deviceElapsedMs > 0x7fffffff) {
+    throw new Error("Scope UI counters restarted during the benchmark.");
+  }
+  const elapsedMs = end.host - start.host;
+  const usbUncertaintyMs = (start.rtt + end.rtt) / 2;
+  const fps = intervals && elapsedMs > usbUncertaintyMs ? 1000 * intervals / elapsedMs : null;
+  // A zeroed first report can mean that the first UI update is still pending.
+  const clockDeltaPct = fps && intervals >= 2 && deviceElapsedMs && (start.count || start.tick)
+    ? 100 * (deviceElapsedMs / elapsedMs - 1) : null;
+  return { intervals, elapsedMs, fps, deviceElapsedMs, clockDeltaPct, usbUncertaintyMs };
 }
 
 async function readFrameTiming(link, token) {
@@ -203,7 +223,7 @@ export async function readFrameData(link, transport = link.bulkEndpoint ? "bulk"
         timing.bulk = usbCompleted - usbStarted;
         timing.decode = performance.now() - usbCompleted;
       }
-      return { pixels, wireBytes, compressed };
+      return { pixels, wireBytes, compressed, grid: response.grid };
     }
     const pixels = new Uint8Array(FRAME_BYTES);
     for (let offset = 0; offset < pixels.length; offset += CHUNK) {
@@ -213,7 +233,7 @@ export async function readFrameData(link, transport = link.bulkEndpoint ? "bulk"
       signal?.throwIfAborted();
       pixels.set(new Uint8Array(reply.buffer, reply.byteOffset, reply.byteLength), offset);
     }
-    return { pixels, wireBytes: pixels.length, compressed: false };
+    return { pixels, wireBytes: pixels.length, compressed: false, grid: response.grid };
   } finally {
     // A timed-out WebUSB request can still be in flight. Closing the device
     // from the UI cancels it. Otherwise release even a partially read frame.

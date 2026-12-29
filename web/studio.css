@@ -49,8 +49,10 @@ header button:not([aria-pressed=true]):enabled svg { filter: drop-shadow(1px 2px
 #connect.connected svg, #pause svg { color: var(--green) }
 .icon { width: 40px; padding: 3px }
 .icon svg { width: 20px; height: 20px }
-.tabs { align-items: stretch; flex: 2.3; gap: 4px }
-.tabs button { min-width: 102px }
+.tabs { align-items: stretch; flex: 4.1; gap: 4px }
+#pulseTab { min-width: 62px; flex: .72 }
+.tabs button { min-width: 84px }
+.tabs button:first-child { min-width: 114px }
 #link { display: flex; align-items: center; justify-content: center; flex: 1.6; min-width: 137px; white-space: nowrap; font-size: .92rem }
 #link::before, #record i { display: inline-block; content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 7px }
 #link:not(.ok,.gain), #screenInfo, footer { color: var(--dim) }
@@ -74,7 +76,7 @@ header button:not([aria-pressed=true]):enabled svg { filter: drop-shadow(1px 2px
 #halfSize, #waiting { pointer-events: none }
 #screen.panning { cursor: grab }
 #screen.panning:active { cursor: grabbing }
-#preview { cursor: ns-resize }
+#preview { cursor: move }
 #screen[data-touch=active] { cursor: pointer }
 #waiting { position: absolute; color: var(--dim) }
 #screenInfo { justify-content: space-between; padding: 4px 10px; font-size: .91rem; margin-top: 4px; min-height: 28px }
@@ -113,6 +115,128 @@ header button:not([aria-pressed=true]):enabled svg { filter: drop-shadow(1px 2px
 #tryBode span { font-size: 0; width: 20px; height: 14px; background: var(--blue); clip-path: polygon(0 0,65% 0,100% 50%,65% 100%,0 100%) }
 .ch1 { color: #ff0 }
 .ch2 { color: #0ff }
+.pulseView {
+  flex: 1; min-height: 0; min-width: 0; display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+}
+#pulseOrigin { display: grid; place-items: center; padding: 6px 12px; background: var(--panel) }
+.pulseView .toolbar .primary { background: var(--blue) }
+#pulseStop { background: #8d2928; color: white }
+#pulseReadings { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px }
+#pulseReadings section { background: var(--panel); padding: 8px 14px; border-top: 3px solid currentColor; min-width: 0 }
+#pulseReadings .ch1 { color: #ffdd00 }
+#pulseReadings .ch2 { color: #00ddff }
+#pulseReadings h2 { font-size: 1rem; margin: 0 0 4px }
+#pulseReadings .row { border-top: 1px solid var(--line); padding: clamp(2px, .7vh, 7px) 0 }
+#pulseReadings .row span:first-child, #pulseSpread .row span:first-child { color: var(--dim) }
+#pulseReadings .row span:last-child { text-align: right }
+#pulseReadings .row:first-of-type span:last-child { font-size: 1.8rem; font-weight: 500 }
+#pulseDelta, #pulseCursor { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 18px; padding: 8px 12px; color: var(--dim) }
+#pulseCursor { min-height: 34px; background: var(--panel) }
+#pulseDelta b { color: var(--text); font-weight: 600; margin-left: 4px }
+#pulseRate, #pulseIndex { margin-left: auto; font-size: .94rem }
+#pulseChart { position: relative; min-height: 0; min-width: 0 }
+#pulsePlot { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: pan-y }
+#pulseEmpty { position: absolute; inset: 16px; display: grid; place-items: center; text-align: center; color: var(--dim); pointer-events: none }
+#pulseSettings { gap: clamp(6px, 1.2vh, 12px) }
+#pulseSettings .sidehead { margin: 0 }
+#pulseSettings .sidehead:not(:first-child) { margin-top: 8px }
+#pulseHz { flex: 1 }
+#pulseSettings .row label { width: 31% }
+#pulseUnit { width: 67px }
+#pulseSpread .row { display: grid; grid-template-columns: 1.45fr 1fr 1fr; font-size: .92rem; padding: 7px 0; border-bottom: 1px solid var(--line) }
+#pulseSpread .row > :not(:first-child) { text-align: right }
+#pulseQuality { line-height: 1.45; margin: 0 }
+#pulseThresholds { border-top: 1px solid var(--line); padding-top: 9px }
+#pulseThresholds summary { cursor: pointer; color: #8bd1ff; line-height: 1.4 }
+#pulseThresholdRows table { width: 100%; margin-top: 9px; font-size: .9rem; font-variant-numeric: tabular-nums; border-collapse: collapse }
+#pulseThresholdRows caption { text-align: left; font-weight: 600; padding-block: 4px }
+#pulseThresholdRows :is(th,td) { text-align: right; padding: 5px 0; border-bottom: 1px solid var(--line); font-weight: 400 }
+#pulseThresholdRows :is(th,td):first-child { text-align: left }
+#pulseThresholdRows thead, #pulseThresholdNote { color: var(--dim) }
+#pulseThresholdRows tbody tr:nth-child(2) { background: #203841 }
+#pulseThresholdNote { margin: 8px 0 0; font-size: .9rem; line-height: 1.4 }
+#pulseInput { display: contents }
+#pulseBank { display: grid; gap: 7px; overflow-wrap: anywhere }
+#pulseSegment { color: #8bd1ff; font-weight: 500 }
+#pulseDetail { color: var(--dim); font-size: .94rem }
+#pulseSwitch:enabled, #depthPwm:enabled { color: #8bd1ff; background: #243a47 }
+#pulseSwitch:enabled:hover, #depthPwm:enabled:hover { background: #30556d }
+#pulseOrigin.demo { color: var(--orange) }
+#pulsePanel[data-inputs="1"] :is(#pulseY2,#pulseReadings .ch2,#pulseSpread .row > :nth-child(3)),
+#pulsePanel[data-inputs="2"] :is(#pulseY1,#pulseReadings .ch1,#pulseSpread .row > :nth-child(2)),
+#pulsePanel[data-inputs="1"] #pulseDelta > span:not(#pulseRate),
+#pulsePanel[data-inputs="2"] #pulseDelta > span:not(#pulseRate) { display: none }
+#pulsePanel[data-inputs="1"] #pulseReadings, #pulsePanel[data-inputs="2"] #pulseReadings { grid-template-columns: minmax(0,1fr) }
+#pulsePanel[data-inputs="1"] #pulseSpread .row, #pulsePanel[data-inputs="2"] #pulseSpread .row { grid-template-columns: 1.6fr 1fr }
+@media (min-width: 881px) and (max-width: 1060px) {
+  header .tabs button { min-width: 68px }
+  header .tabs button:first-child { min-width: 106px }
+  #pulseTab { min-width: 49px }
+  #link { min-width: 120px }
+  header .brand { min-width: 108px; font-size: .82rem }
+  #connect { min-width: 119px }
+  #pulseReadings .row { font-size: .92rem }
+}
+@media (max-width: 880px) {
+  .pulseView { grid-template-rows: auto auto auto minmax(255px, 40vh) auto }
+}
+@media (max-width: 680px) {
+  #pulseReadings section { padding: 5px 7px }
+  #pulseReadings .row { flex-wrap: wrap; font-size: .91rem; gap: 3px }
+  #pulseReadings .row:first-of-type span:last-child { font-size: 1.4rem }
+  #pulseDelta, #pulseCursor { font-size: .9rem; gap: 5px 10px; padding-inline: 5px }
+  #pulseRate, #pulseIndex { margin-left: 0 }
+  #pulseTab, .tabs button:not(:first-child) { min-width: 0 }
+  .pulseView .toolbar > * { flex: 1 1 41% }
+}
+.meterView { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto }
+.meterView .toolbar .primary { background: var(--blue) }
+#meterReadings { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px }
+#meterReadings section { background: var(--panel); padding: 8px 14px; border-top: 3px solid currentColor; min-width: 0 }
+#meterReadings .ch1 { color: #ffdd00 }
+#meterReadings .ch2 { color: #00ddff }
+#meterReadings h2 { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 1rem; margin: 0 0 3px }
+#meterReadings h2 span { color: var(--dim); font-size: .9rem; font-weight: normal }
+#meterReadings .row { border-top: 1px solid var(--line); padding: clamp(2px, .58vh, 7px) 0 }
+#meterReadings .row, #meterSettings .row { justify-content: space-between }
+#meterReadings .row span:first-child, #meterSettings .row span:first-child { color: var(--dim) }
+#meterReadings .row:first-of-type { font-size: 1.65rem; font-weight: 500 }
+#meterReadings .row:first-of-type span:first-child { font-size: 1rem }
+#meterReadings .row.selected { background: #2b2c2d }
+#meterBar, #meterCursor { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 6px 12px; color: var(--dim); font-size: .93rem }
+#meterBar select { width: auto; min-height: 26px; padding-block: 2px }
+#meterLegend { margin-left: auto; display: flex; gap: 14px }
+#meterChart { position: relative; min-height: 0; min-width: 0 }
+#meterPlot { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair }
+#meterMarker { position: absolute; left: 0; width: 1px; background: #ccc; pointer-events: none }
+#meterEmpty { position: absolute; inset: 20px; display: grid; place-items: center; text-align: center; color: var(--dim); pointer-events: none }
+#meterCursor { min-height: 34px; background: var(--panel) }
+#meterSettings .row { padding: 6px 0; gap: 6px; border-bottom: 1px solid var(--line) }
+#meterSettings .sidehead { margin-bottom: 7px }
+#meterSettings .sidehead:not(:first-child) { margin-top: 17px }
+#meterStatsMetric { color: var(--dim); font-size: .94rem }
+#meterStats { width: 100%; table-layout: fixed; font-size: .95rem }
+#meterStats :is(td, th) { padding: 4px 0; border-color: var(--line) }
+#meterStats th { position: static; background: none; font-weight: 600 }
+#meterStats tr > :first-child { color: var(--dim); text-align: left; width: 28%; font-weight: 400 }
+#meterStats tbody tr:hover { background: #2b2c2d }
+#meterStats .ch1 { color: #ffdd00 }
+#meterStats .ch2 { color: #00ddff }
+#meterStatus { margin-bottom: 8px; overflow-wrap: anywhere }
+#meterSettings p { font-size: .94rem; line-height: 1.45; color: var(--dim) }
+.meterView .toolbar button:disabled { background: var(--panel); color: #888 }
+@media (min-width: 881px) and (max-height: 700px) {
+  #meterSettings .row, #meterStats :is(td, th) { padding-block: 3px }
+  #meterSettings .sidehead { margin-bottom: 3px; padding-bottom: 4px }
+  #meterSettings .sidehead:not(:first-child) { margin-top: 10px }
+}
+@media (min-width: 881px) and (max-width: 1050px) {
+  .brand { min-width: 113px }
+  #link { min-width: 120px; white-space: normal; text-align: center }
+  #connect { min-width: 123px }
+  .tabs button { min-width: 75px }
+}
 main, .display, aside, #chart { min-height: 0; min-width: 0 }
 .display { flex: 1; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto }
 nav { gap: 4px }
@@ -148,6 +272,7 @@ nav button:first-child, nav button:nth-child(2) { flex: 1.25 }
 .legend > * { white-space: nowrap }
 #source { margin-left: auto; color: var(--dim) }
 #refName { max-width: 26%; overflow: hidden; text-overflow: ellipsis; color: #ccc }
+#bodePanel:has(#relative[aria-pressed=true]) #result::before { content: "Исх. "; color: var(--dim); font-weight: normal }
 .gain, #peak, #source.demo { color: var(--orange) }
 .phase { color: #2ba3ff }
 .ok { color: var(--green) }
@@ -208,8 +333,16 @@ dialog { background: var(--panel); color: inherit; border: 4px solid #000; paddi
 dialog::backdrop { background: #0009 }
 .title { position: sticky; top: 0; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 1.08rem; padding: 8px 0 }
 h3 { font-weight: normal; color: #65baff; font-size: 1rem; margin: 15px 0 7px }
+#helpEvents h3 { font: inherit; font-weight: 600; color: #8dceff; margin: 16px 0 6px }
 #helpPane summary { cursor: pointer; background: #383838; color: #eee; padding: 9px; margin: 5px 0 }
 #helpPane details[open] summary { color: #62bbff }
+.scopeGestures { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 16px 0 }
+.scopeGestures svg { width: auto; height: auto; aspect-ratio: 19/10; stroke: none; flex: 1.4 1 270px; min-width: 0; border: 1px solid #49515b }
+.scopeGestures div { flex: 1 1 182px }
+.scopeGestures p { margin: 0 0 8px }
+.scopeGestures b { color: #f4f6fb }
+.scopeGestures p:first-child b { color: #75c5ff }
+.scopeGestures p:nth-child(2) b { color: #62e7bc }
 #sheet .title { z-index: 1 }
 dialog button { min-height: 35px }
 dialog section > .row, dialog label { gap: 6px; margin: 6px 0 }
@@ -218,6 +351,15 @@ dialog section > .row button { flex: 1 }
 #log { font-size: 13px; white-space: pre-wrap; max-height: 55vh; overflow-y: auto }
 dialog:has(#tablePane:not([hidden])) { max-width: 97vw }
 #table { overflow: auto; max-height: 72vh }
+#rcFit { margin: 8px 0; min-width: 0 }
+#rcFit summary { padding: 8px 10px; background: #333; cursor: pointer; color: #82caff }
+#rcFit .row { justify-content: space-between; flex-wrap: wrap; margin-block: 6px }
+#rcValues { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: 1px; margin: 6px 0 }
+#rcValues div { background: #161616; padding: 7px 10px; color: var(--dim); font-size: .9rem }
+#rcValues b { display: block; color: #eee; font-size: 1.08rem; margin-top: 3px; font-weight: 500 }
+#rcErrors { display: block; width: 100%; height: 148px; background: #111 }
+#rcNote { margin: 7px 0 12px; color: var(--dim); max-width: 90ch; line-height: 1.4 }
+#rcFit[open] + #table { max-height: 38vh }
 #crossings { overflow: auto; max-height: 48vh }
 #crossings table { width: 100% }
 #crossings :is(td,th):first-child { text-align: left }
@@ -261,10 +403,13 @@ tbody tr[tabindex] { cursor: pointer }
 @media (max-width: 880px) {
   body { display: flex; flex-direction: column; height: auto }
   header { flex-wrap: wrap }
+  .tabs { order: 2; flex: 0 0 100% }
+  .tabs button { flex: 1 }
   footer span:last-child { display: none }
   #link { flex: 1; min-width: 130px }
   #connect { margin-left: auto }
   main { flex-direction: column }
+  .meterView { grid-template-rows: auto auto auto minmax(225px,39vh) auto }
   .display { flex: auto; grid-template-rows: auto auto auto minmax(310px, 46vh) auto auto }
   #monitor { flex: auto }
   #monitor:not(:fullscreen) #viewport { aspect-ratio: 1022 / 600; width: 100% }
@@ -281,15 +426,23 @@ tbody tr[tabindex] { cursor: pointer }
   #demoPanel :is(button,input,select), #demoPanel label > :is(input, select) { min-height: 35px }
   .toolbar button { min-height: 35px }
 }
-@media (max-width: 750px) {
+@media (max-width: 820px) {
   #link { display: none }
 }
-@media (max-width: 640px) {
+@media (max-width: 680px) {
+  .tabs button:first-child { min-width: 0 }
+  #meterReadings section { padding: 6px 7px }
+  #meterReadings .row { font-size: .9rem; padding: 4px 0 }
+  #meterReadings .row:first-of-type { font-size: 1.15rem }
+  #meterReadings .row span:first-child { font-size: .85rem }
+  #meterBar, #meterCursor { gap: 6px 10px; padding-inline: 5px }
+  #meterBar select { padding-inline: 3px }
+  .meterView .toolbar button { flex-basis: 40% }
+  #meterLegend { margin-left: 0 }
   #readout, fieldset { grid-template-columns: minmax(0, 1fr) }
   nav, .legend { flex-wrap: wrap }
   nav button, nav button:first-child, nav button:nth-child(2), #reset { flex: 1 1 22% }
-  .tabs { order: 2; flex: 0 0 100% }
-  .tabs button { flex: 1 }
+  #bodePanel nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) }
   .brand { font-size: .8rem; gap: 2px; min-width: 90px }
   .brand strong { font-size: 1rem }
   #connect { min-width: 109px; padding: 4px }
@@ -308,4 +461,522 @@ tbody tr[tabindex] { cursor: pointer }
   .legend { gap: 7px }
   .actions { grid-template-columns: 1fr 1fr }
   #run, #stop { grid-column: 1 / -1 }
+}
+
+/* FPGA page. The strip stays in acquisition order, including timeouts. */
+#eventTab { min-width: 62px; flex: .72 }
+.eventView { min-width: 0; min-height: 0; flex: 1; display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: repeat(5,auto) minmax(0,1fr) auto }
+/* Acquisition and local files enter at the top. Only analysis acts on
+   the selection. Export stays next to the readout below the plot. */
+.eventView { container: records / inline-size }
+#eventInputs, #eventAnalysis, #eventBottom {
+  display: flex; flex-wrap: wrap; gap: 4px; background: #000;
+}
+.eventGroup { display:flex; flex:1 0 auto; align-items:center; gap:4px;
+  min-width:0; max-width:100%; padding:4px 8px; background:var(--panel) }
+.eventGroup b { padding:0 10px 0 4px; font-size:.94rem; font-weight:600; color:var(--text); white-space:nowrap }
+.eventGroup button { flex: 1 1 auto; font-size:.95rem; min-height:32px; white-space:nowrap }
+#eventInputs .eventGroup:first-child, #eventAnalysis .eventGroup:first-child { flex-grow:1.55 }
+#eventAnalysis .eventGroup button { min-height:31px; font-size:.95rem; padding:4px 9px }
+#eventAnalysis .eventGroup button:enabled { color:#9bd7ff; background:#243c4b }
+#eventAnalysis .eventGroup button:enabled:hover { background:#30556d }
+#eventSource { background:#131616; font-size:.92rem }
+#eventOrigin { overflow-wrap:anywhere; min-width:0 }
+#eventExport { flex:1 0 auto }
+#eventExport button { min-height:30px }
+#eventBottom #eventCursor { flex:2 0 auto; font-size:.91rem; gap:5px 13px; max-width:100% }
+#eventCursor span:empty { display:none }
+@container records (max-width: 760px) {
+  #eventAnalysis .eventGroup button, .eventGroup button { font-size:.91rem; padding-inline:6px }
+  .eventGroup { padding-inline:5px }
+  .eventGroup b { padding:0 4px; font-size:.9rem }
+  #eventBottom #eventCursor { flex-basis:100% }
+  #eventExport button { flex:1 }
+}
+@container records (max-width: 650px) {
+  #eventInputs .eventGroup, #eventAnalysis .eventGroup { flex-basis:100% }
+  .eventGroup b { min-width:90px }
+}
+@container records (max-width: 420px) {
+  .eventGroup b { min-width:0 }
+  #eventInputs .eventGroup, #eventAnalysis .eventGroup, #eventExport { padding-inline:4px }
+  #eventAnalysis .eventGroup button, .eventGroup button { font-size:.88rem; padding-inline:4px }
+  #eventInputs .eventGroup:first-child b, #eventAnalysis .eventGroup:first-child b, #eventExport b { display:none }
+  #eventExport button { flex: 1 0 auto }
+  .eventGroup button, #eventAnalysis .eventGroup button { min-height:35px }
+  #eventInputs .eventGroup button { white-space:normal; line-height:1.2 }
+}
+#eventRead:enabled { color: #080808; background: var(--blue) }
+#eventRead:disabled { color: #a7aaaa }
+#eventRead:enabled:hover { background: #42aeff }
+#eventSource, #eventCursor, #bankKey {
+  display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap;
+  gap: 5px 19px; padding: 8px 12px; background: var(--panel); color: var(--dim);
+  font-size: .96rem; min-height: 32px;
+}
+#eventOrigin { color: #6bc7ff }
+#eventOrigin.demo { color: var(--orange) }
+#eventRate, #eventPosition { margin-left: auto }
+#bankBar { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 3px; padding: 5px 0 }
+#bankBar:empty + #bankKey, #bankBar:empty { display: none }
+#bankBar button {
+  position: relative; font-size: .92rem; color: var(--state); padding: 6px 1px 5px;
+  min-height: 37px; border-top: 4px solid currentColor; background: #242627; font-weight: 600;
+}
+#bankBar button:hover { background: #404341 }
+#bankBar button[aria-pressed=true] { color: #101113; border-color: var(--state); background: var(--state) }
+#bankBar button:focus-visible { outline: 2px solid white; outline-offset: -2px }
+#bankKey { font-size: .88rem; padding-block: 4px }
+#eventAlign { margin-left: auto; min-height: 28px; padding: 3px 10px; font-size: 1em }
+#eventAlign:enabled:not([aria-pressed=true]) { color: #8bcfff; background: #243a47 }
+#bankKey [data-state]::before { content:""; display:inline-block; width: 10px; height: 10px; background: var(--state); margin-right: 6px }
+#eventPanel [data-state="kept"] { --state: #71d796 }
+#eventPanel [data-state="missed"] { --state: #b6bcc0 }
+#eventPanel [data-state="rejected"] { --state: #ffce58 }
+#eventPanel [data-state="hit"] { --state: #ff8372 }
+#eventPanel [data-state="clip"] { --state: #da9af4 }
+#eventGraph { position: relative; min-height: 0; min-width: 0 }
+#eventPlot { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: pan-y }
+#eventEmpty { position: absolute; top: 50%; left: 50%; width: min(390px,85%); transform: translate(-50%,-50%); text-wrap: balance; text-align: center; line-height: 1.6; margin: 0 }
+#eventCursor { min-height: 35px }
+#eventV1 { color: #ffdd00 }
+#eventV2 { color: #00ddff }
+#eventInfo { gap: clamp(14px,2.4vh,24px) }
+#eventInfo section:last-child { margin-top: auto }
+#eventInfo .sidehead { justify-content: space-between; gap: 3px }
+#eventInfo .sidehead span { color: #70c4ff }
+#eventInfo dl { display: grid; grid-template-columns: 1fr auto; margin: 0; gap: 0; line-height: 1.35 }
+#eventInfo dt, #eventInfo dd { margin: 0; padding: 5px 0; border-bottom: 1px solid #333636 }
+#eventInfo dt { color: var(--dim) }
+#eventInfo dd { text-align: right }
+#eventInfo p { font-size: .9rem; color: var(--dim); margin: 8px 0 1px; line-height: 1.4; overflow-wrap: anywhere }
+#eventInfo p.bad { color: #ff9a87 }
+#eventSaved { width: 100%; min-height: 37px; margin-top: 10px }
+#eventSaved:enabled:not([aria-pressed=true]) { color: #8bcfff; background: #243a47 }
+#modEdit { color: #87ceff; padding: 3px 7px; min-height: 28px }
+#modName { font-family: Consolas, monospace; overflow-wrap: anywhere }
+#modDialog { width: min(95vw,842px); max-width: 95vw }
+#modDialog .title { position: sticky; z-index: 1; background: var(--panel); gap: 6px; top: 0 }
+#modHeading { margin-right: auto }
+#modDialog .row { flex-wrap: wrap }
+#modDialog .row button { min-width: max-content }
+#modDialog select { flex: 1.5; min-width: 135px; text-align: left }
+#modCode { width: 100%; min-height: 220px; height: min(33dvh,340px); resize: vertical; font: 14px/1.53 Consolas, monospace; background: #0e1011; color: #daf6ff; border: 1px solid #41464a; padding: 11px; tab-size: 2 }
+#modCheck { padding: 5px 0; min-height: 28px; overflow-wrap: anywhere; font-size: .95rem }
+#modReplay { background: #141918; padding: 9px 12px; margin: 3px 0 11px; border-left: 2px solid #61bddc }
+#modReplay .row { gap: 6px }
+#replayTitle { flex: 1 1 140px; color: #b6dcf3; font-weight: 500; font-size: .94rem }
+#modReplay button { min-height: 28px; padding: 4px 8px; font-size: .9rem }
+#replayRows { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(0,2fr); font: 14px/1.35 Consolas, monospace }
+#replayRows.compared { grid-template-columns: minmax(0,1fr) repeat(2,minmax(0,1.5fr)) }
+#replayRows span { text-align:right; padding: 4px 0 4px 4px; overflow-wrap: anywhere; border-bottom: 1px solid #293131 }
+#replayRows span.head { font: 13px/1.3 "Segoe UI", sans-serif; color: #98a7aa; padding-top: 7px }
+#replayRows:not(.compared) span:nth-child(odd), #replayRows.compared span:nth-child(3n+1) { text-align:left; padding-left: 0 }
+#modReplay #replayNote { margin: 5px 0 0; font-size: .9rem; overflow-wrap: anywhere }
+#modReplay #replayNote.bad, #replayRows .bad { color: #ffa08e }
+#replayRows .ok { color: #85dcb0 }
+@media (max-width:520px) {
+  #modDialog { padding-inline: 8px }
+  #modHeading span, #modBuild span { display: none }
+  #modReplay { padding: 6px }
+  #replayRows, #replayRows span.head { font-size: 12px }
+  #replayRows.compared { grid-template-columns: 67px repeat(2,minmax(0,1fr)) }
+  #modCode { min-height: 165px; font-size: 13px; padding: 6px }
+}
+#modDialog summary { color: #85d0ff; cursor: pointer }
+#modDialog p { line-height: 1.45; color: var(--dim) }
+@media (min-width:881px) and (max-width:1080px) {
+  header .tabs { flex: 4.8 }
+  #eventTab { min-width: 50px }
+  header #journal, header #help { flex: .7; min-width: 65px }
+  header button { padding-inline: 3px }
+  #eventInfo { width: 255px }
+}
+@media (max-height:850px) and (min-width:881px) {
+  #eventInfo { gap: 10px }
+  #eventInfo dt, #eventInfo dd { padding-block: 2px }
+  #eventInfo p { margin-top: 4px }
+}
+#modPreview { font: 13px/1.5 Consolas, monospace; overflow: auto; padding: 6px; background: #141615 }
+@media (max-width:880px) {
+  .eventView { grid-template-rows: repeat(5,auto) minmax(280px,44vh) auto }
+  body:has(#eventPanel:not([hidden])) > footer { position:static }
+  #eventInfo { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(226px,100%),1fr)); gap: 16px }
+  #eventInfo section:last-child { margin-top: 0 }
+}
+@media (max-width:680px) {
+  #bankBar { grid-auto-flow: row; grid-template-columns: repeat(var(--columns,12),minmax(0,1fr)) }
+  #eventWindow, #eventPosition { margin: 0 }
+  #eventSource, #eventCursor, #bankKey { gap: 5px 12px; padding: 6px 8px }
+  #eventTab, #pulseTab { min-width: 0; flex: .72 }
+  .tabs #scopeTab { flex: 1.7 }
+  .tabs #meterTab { flex: 1.5 }
+  #eventInfo { padding: 10px }
+}
+@media (max-width:380px) {
+  header .tabs button { font-size: 10.5px; padding-inline: 1px }
+  .tabs #scopeTab { flex: 1.98 }
+  .tabs #meterTab { flex: 1.63 }
+  #bankBar { gap: 2px }
+  #bankBar button { min-height: 30px }
+}
+
+/* Full-depth, frame-local intervals and a linked distribution. */
+#eventFull:enabled, #eventDepth:enabled { color: #8bd1ff; background: #243a47 }
+#eventDepth { font-size: 1em; min-height: 28px }
+#eventFull:enabled:hover, #eventDepth:enabled:hover { background: #30556d }
+#eventFull.reading { color: #ffce58 }
+#depthDialog { width: min(1120px,97vw); max-width: 97vw; max-height: 96dvh; min-width: 0 }
+#depthDialog .title { z-index: 1; gap: 12px }
+#depthSource { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--dim); font-size: .88rem; text-align: right }
+#depthSource.demo { color: var(--orange) }
+#depthDialog p, #depthLabel, #depthCursor, #depthLabels { margin: 5px 0; color: var(--dim); font-size: .92rem }
+#depthLabel { color: #d3ecff; min-height: 1.25em }
+#depthDialog .depthControls, #depthCursor, #depthLabels { display: flex; flex-wrap: wrap; gap: 5px }
+#depthDialog .depthControls { margin-block: 9px }
+.depthControls > * { min-height: 34px; padding: 5px 10px; text-align: center; width: auto }
+#depthMetric, #depthSet, #depthSegment { flex: 1 1 145px }
+#depthSummary { display: grid; grid-template-columns: minmax(0,1.05fr) minmax(0,1fr); gap: 18px; margin-block: 8px; align-items: center }
+#depthStats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin: 0 }
+#depthStats div { padding: 6px 7px; background: #17191a; min-width: 0 }
+#depthStats dt { color: var(--dim); font-size: .88rem; margin-bottom: 4px }
+#depthStats dd { margin: 0; font-size: 1.04rem; color: #fff; overflow-wrap: anywhere }
+#depthStats div:first-child dd { color: #82ceff }
+#depthBars { display: flex; align-items: stretch; gap: 2px; background: #101213; height: clamp(90px,13vh,126px); justify-content: center; border-bottom: 1px solid #6f7a7e }
+#depthBars button { padding: 0; position: relative; flex: 1; background: transparent; max-width: 68px }
+#depthBars button::after { content: ""; position: absolute; inset: auto 0 0; height: max(3px,var(--fraction)); background: #458fff }
+#depthBars button[aria-pressed=true]::after { background: #fca942 }
+#depthBars button:enabled:hover { background: #28323b }
+#depthBars button:disabled::after { display: none }
+#depthDialog #depthLabels { justify-content: space-between; font-size: .82rem; gap: 0 }
+#depthLabels span:only-child { margin: auto }
+#depthPlot { display: block; width: 100%; height: clamp(226px,37vh,440px); background: #080909; cursor: crosshair; touch-action: pan-y }
+#depthCursor { gap: 5px 17px }
+#depthPoint { margin-left: auto }
+#depthV1 { color: #fd0 }
+#depthV2 { color: #0df }
+#depthDialog .bad { color: #ffae96 }
+#depthDialog .depthNav button { min-width: 36px }
+@media (max-width:780px) {
+  #depthSummary { grid-template-columns: minmax(0,1fr); gap: 4px }
+  #depthDialog { padding-inline: 8px }
+  #depthStats { gap: 3px }
+  #depthStats div { padding: 4px }
+  #depthDialog .depthControls > * { flex: 1 1 auto; max-width: 100% }
+  #depthDialog .title { gap: 5px }
+  #depthDialog .title b { font-size: 1rem }
+  #depthPlot { height: 245px }
+  #depthPoint { margin: 0 }
+}
+
+/* Interleaved ADC diagnostics. Per-column bars have a shared zero. */
+#eventLanes { min-height: 27px; padding: 3px 10px; font-size: .94em }
+#eventLanes:enabled, #laneHealth:enabled, #laneCsv:enabled { color: #8bd1ff; background: #243a47 }
+#eventLanes:enabled:hover, #laneHealth:enabled:hover, #laneCsv:enabled:hover { background: #30556d }
+#eventSource { padding-block: 4px }
+#laneDialog { width: min(975px,97vw); max-width: 97vw; min-width: 0; max-height: 96dvh }
+#laneDialog .title { z-index: 1; gap: 12px }
+#laneOrigin { flex: 1; font-size: .88rem; text-align: right; color: var(--dim) }
+#laneOrigin.demo { color: var(--orange) }
+.laneControls, .laneHealth { display: flex; flex-wrap: wrap; align-items: center; gap: 5px }
+.laneControls { margin: 10px 0 }
+.laneControls label { margin: 0 0 0 auto; gap: 6px }
+.laneControls select { flex: 1; text-align: left; min-height: 35px }
+#laneSource { flex-basis: 152px }
+#laneSegment { flex-basis: 124px }
+#laneInput { flex-basis: 65px }
+#laneFreq { min-height: 35px; width: 106px }
+#laneDialog p, #laneStatus { color: var(--dim); font-size: .92rem; line-height: 1.43; margin: 6px 0 }
+#laneDialog #laneError { padding: 13px 10px; color: #ffd083; background: #342d24; font-size: 1rem }
+#laneStats { display: grid; grid-template-columns: 1.25fr 1fr 1fr 1.12fr 1fr; gap: 5px; margin: 10px 0 }
+#laneStats div, #laneImages li { padding: 8px; background: #151718 }
+#laneStats dt { color: var(--dim); font-size: .9rem }
+#laneMore { display: none }
+#laneStats dd { margin: 3px 0 0; font-size: 1.13rem; color: #fff }
+#laneDialog table { width: 100%; font-size: 1rem; white-space: normal; table-layout: fixed }
+#laneDialog th { position: static; text-align: center; padding: 7px 2px; font-size: .93rem; font-weight: 500; background: #303334 }
+#laneDialog th:first-child { width: 9% }
+#laneRows th { color: #8bd1ff; background: transparent }
+#laneRows td { padding: 5px 3px; text-align: center; border: 0 }
+#laneRows tr:nth-child(odd) { background: #1b1d1d }
+#laneRows i { display: block; position: relative; height: 7px; margin-top: 2px; background: linear-gradient(90deg, transparent calc(50% - .5px),#aaafb3 0 calc(50% + .5px),transparent 0) }
+#laneRows i::before { content: ""; height: 4px; width: var(--size); position: absolute; top: 2px; left: 50%; background: #60d9c2 }
+#laneRows i.negative::before { left: auto; right: 50%; background: #85baff }
+#laneForecast b { font-size: .95rem; font-weight: 600 }
+#laneImages { margin: 6px 0 8px; padding: 0; display: grid; grid-template-columns: repeat(4,1fr); gap: 5px; list-style: none }
+#laneImages li { display: grid; grid-template-columns: 1fr auto; gap: 3px; font-size: .9rem; color: var(--dim) }
+#laneImages strong { grid-row: 2; grid-column: 1 / -1; color: #d3ecff; font-size: 1.07rem; font-weight: 500 }
+.laneHealth { border-top: 1px solid var(--line); padding-top: 8px; gap: 10px }
+#laneStatus { flex: 1 1 148px; overflow-wrap: anywhere }
+@media (max-width:780px) {
+  #laneStats { grid-template-columns: repeat(3,1fr) }
+  #laneImages { grid-template-columns: repeat(2,1fr) }
+  #laneDialog th { overflow-wrap: anywhere }
+  #laneDialog table { font-size: .95rem }
+  .laneControls label { margin-left: 0 }
+}
+@media (max-width:580px) {
+  #laneDialog { padding-inline: 8px }
+  #laneDialog .title { gap: 4px }
+  #laneDialog b { font-size: 1rem }
+  #laneStats { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  #laneStats dd { font-size: 1rem; overflow-wrap: anywhere }
+  #laneStats div:first-child { grid-column: 1 / -1 }
+  #laneDialog th:first-child { width: 15% }
+  #laneDialog th, #laneDialog td { padding-inline: 1px; overflow-wrap: anywhere }
+  #laneMore { display: flex; justify-content: flex-start }
+  #laneResult:has(#laneDetails:not(:checked)) tr > :nth-child(n+5),
+  #laneResult:has(#laneDetails:checked) tr > :nth-child(n+2):nth-child(-n+4) { display:none }
+  #laneImages li { display: flex; flex-direction: column }
+  #laneImages strong { font-size: 1rem; overflow-wrap: anywhere }
+  .laneControls label { flex: 1 1 185px; justify-content: flex-start }
+}
+
+/* Full-rate paired pulse comparison. */
+#eventMask { font-size: 1em; min-height: 28px }
+#eventMask:enabled, #maskOpen, #maskAuto, #maskCsv:enabled, #maskPeak:enabled { color: #8bd1ff; background: #243a47 }
+#eventMask:enabled:hover, #maskDialog button:enabled:hover { background: #30556d }
+#maskDialog { width: min(1110px,97vw); max-width: 97vw; min-width: 0; max-height: 96dvh }
+#maskDialog .title { z-index: 1; gap: 12px }
+#maskOrigin { text-align: right; flex: 1; color: var(--dim); font-size: .9rem }
+#maskOrigin.demo { color: var(--orange) }
+.maskControls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0 }
+.maskControls label { margin: 0; color: var(--dim) }
+.maskControls select { width: auto; min-height: 35px; text-align: left }
+.maskControls input { min-height: 35px; width: 96px }
+#maskPulse { width: 74px }
+#maskCount { white-space: nowrap }
+#maskOpen, #maskCsv { margin-left: auto }
+.maskReference { padding: 6px 9px; background: #151718 }
+#maskReference { margin-left: auto; overflow-wrap: anywhere; color: #a4d5ef }
+#maskStats { display: grid; grid-template-columns: repeat(5,1fr); gap: 5px; margin: 10px 0 }
+#maskStats div { padding: 7px 10px; background: #151718 }
+#maskStats dt { color: var(--dim); font-size: .92rem }
+#maskStats dd { font-size: 1.24rem; margin: 2px 0 0; overflow-wrap: anywhere }
+#maskStats dd.pass { color: #89d995 }
+#maskDialog .bad { color: #ff9580 }
+.maskNavigation { gap: 5px }
+.maskNavigation button { min-width: 36px }
+#maskPick { margin-left: auto; font-size: .98rem; overflow-wrap: anywhere }
+#maskDialog p { color: var(--dim); line-height: 1.45; font-size: .93rem; margin: 6px 0 }
+#maskPlot { display: block; width: 100%; height: clamp(258px,38vh,450px); background: #080909; cursor: crosshair; touch-action: pan-y }
+#maskDialog #maskCursor { min-height: 1.4em; color: var(--text); font-size: .98rem }
+#maskDialog #maskInfo { color: #b7c8ce }
+#maskDialog #maskError { background: #342d24; color: #ffd083; padding: 12px }
+#maskNote { border-top: 1px solid var(--line); padding-top: 6px }
+@media (max-width: 880px) {
+  #maskStats { grid-template-columns: repeat(3,1fr) }
+  #maskPick { margin-left: 0 }
+  #maskDialog .title { gap: 6px }
+  #maskReference { margin-left: 0 }
+  #maskOpen, #maskCsv { margin-left: 0 }
+  .maskControls { gap: 6px }
+  .maskControls input { width: 90px }
+}
+@media (max-width: 580px) {
+  #maskDialog { padding-inline: 8px }
+  #maskDialog .title b { font-size: 1rem }
+  #maskStats { grid-template-columns: repeat(2,1fr) }
+  #maskStats div { padding: 5px }
+  #maskStats div:last-child { grid-column: 1/-1 }
+  #maskStats dd { font-size: 1.1rem }
+  .maskControls > * { flex: 1 1 auto; max-width: 100% }
+  #maskSign, .maskControls label { flex: 1 1 152px }
+  .maskControls input { width: 62%; max-width: 122px }
+  .maskControls label > select { max-width: 66% }
+  .maskNavigation button { flex: 1 0 auto }
+  .maskNavigation span { flex-basis: 100% }
+  #maskPlot { height: 282px }
+}
+
+/* Protocol views share the time cursor and extrema-preserving renderer. */
+#eventLogic { min-height: 27px; padding: 3px 10px; font-size: .94em }
+#eventLogic:enabled, #depthLogic, #logicCsv:enabled, #logicLevels[aria-expanded=true] { color: #8bd1ff; background: #243a47 }
+#eventLogic:enabled:hover, #depthLogic:hover, #logicCsv:enabled:hover { background: #30556d }
+#logicDialog { width: min(1120px,97vw); max-width: 97vw; min-width: 0; max-height: 96dvh }
+#logicDialog .title { z-index: 1; gap: 12px }
+#logicOrigin { flex: 1; text-align: right; min-width: 0; color: var(--dim); overflow-wrap: anywhere; font-size: .9rem }
+#logicOrigin.demo { color: var(--orange) }
+.logicBar, #logicCursor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 }
+.logicBar label { color: #d3dadd; gap: 6px }
+.logicBar :is(button,input,select):not([type=checkbox]) { min-height: 32px }
+.logicBar select { width: auto; text-align: left }
+#logicSegment { flex: 1 1 155px; max-width: 100% }
+.logicBar.settingsLine { gap: 7px 17px }
+#logicSpi :is(#logicSpiBits,#logicSkip) { width: 52px }
+#logicDialog p, #logicStats, #logicLabel, #logicCursor { margin: 5px 0; line-height: 1.4; color: var(--dim); font-size: .93rem; overflow-wrap: anywhere }
+#logicDialog #logicError { color: #ffd083; background: #342d24; padding: 12px; font-size: 1rem }
+#logicStats { color: #bfdfff }
+#logicPlot { display: block; width: 100%; height: clamp(216px,30dvh,360px); background: #080909; cursor: crosshair; touch-action: pan-y }
+#logicCursor { gap: 3px 17px }
+#logicV1 { color: #fd0 }
+#logicV2 { color: #0df }
+#logicPoint { margin-left: auto }
+#logicNav button { min-width: 36px }
+#logicCount { flex: 1; text-align: right; margin-right: 7px }
+#logicLabel { color: #bddeef; font-variant-numeric: tabular-nums }
+#logicLabel.warn, #logicRows .warn > :last-child { color: #ffb098 }
+.logicRow {
+  display: grid; width: 100%; grid-template-columns: 6% 14% 18% 15% 23% 24%;
+  align-items: center; text-align: left; font-size: .94rem; padding: 5px 3px;
+  min-height: 30px; background: #161819; border-left: 3px solid transparent;
+}
+.logicRow > span { min-width: 0; padding: 0 5px; overflow-wrap: anywhere }
+.logicHead { color: #b6c1c6; background: #303334; font-size: .9rem }
+button.logicRow > :is(:nth-child(4),:nth-child(5)) { font-family: Consolas, monospace; color: #9de9ba }
+button.logicRow > :nth-child(4) { color: #a4d5ff }
+#logicRows button:nth-child(even) { background: #1c1e1f }
+#logicRows button:hover { background: #2b353b }
+#logicRows button[aria-pressed=true] { background: #223f50; border-left-color: #3caaff; color: white; font-weight: 400 }
+#logicRows { min-height: 150px }
+@media (max-width:820px) {
+  #logicDialog { padding-inline: 8px }
+  .logicRow { grid-template-columns: 9% 20% 24% 19% 28% }
+  .logicRow > :nth-child(5) { display: none }
+  #logicDialog .title { gap: 6px }
+  #logicDialog .title b { font-size: 1rem }
+}
+@media (max-width:580px) {
+  .logicBar > *, .logicBar.settingsLine > label { flex: 1 1 auto; max-width: 100% }
+  .logicBar.settingsLine, .logicBar { gap: 5px }
+  .logicBar label { justify-content: space-between }
+  .logicBar label > select { max-width: 64% }
+  .logicBar label:has(input[type=checkbox]) { justify-content: center; min-height: 32px }
+  #logicPlot { height: 236px }
+  #logicPoint { margin-left: 0 }
+  #logicCount { flex: 1 1 100%; text-align: left }
+  .logicRow { grid-template-columns: 14% 31% 26% 29%; padding: 5px 0; font-size: .88rem }
+  .logicRow > :nth-child(2) { display: none }
+  .logicRow > span { padding-inline: 2px }
+  #logicRows button { min-height: 37px }
+}
+
+/* Analyse the selected channel separately from interval navigation. */
+#depthTools { display: flex; flex-wrap: wrap; gap: 5px 16px; justify-content: space-between; margin-block: 9px }
+#depthTools .depthControls { margin: 0; min-width: 0 }
+#eventSteps { font-size: 1em; min-height: 28px }
+#eventSteps:enabled, #depthSteps, #stepCsv:enabled, #stepPeak:enabled {
+  color: #8bd1ff; background: #243a47;
+}
+#eventSteps:enabled:hover, #depthSteps:hover, #stepCsv:enabled:hover, #stepPeak:enabled:hover { background: #30556d }
+@media (max-width: 870px) {
+  #depthTools .depthControls { width: 100% }
+  #depthTools .depthControls > * { max-width: 100%; flex: 1 1 auto }
+}
+
+/* Two-state transients, full samples and channel-local measurements. */
+#stepDialog { width: min(1120px,97vw); max-width: 97vw; min-width: 0; max-height: 96dvh }
+#stepDialog .title { z-index: 1; gap: 12px }
+#stepOrigin { flex: 1; text-align: right; min-width: 0; color: var(--dim); overflow-wrap: anywhere; font-size: .9rem }
+#stepOrigin.demo { color: var(--orange) }
+#stepClose { flex: none }
+.stepBar, #stepFields, #stepReadout { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
+.stepBar { margin: 8px 0 }
+.stepBar label { color: #d3dadd; margin: 0 }
+.stepBar :is(button,select,input:not([type=checkbox])) { min-height: 33px }
+.stepBar select { width: auto; text-align: left }
+#stepSet { flex: 1 1 132px; max-width: 100% }
+.stepSettings { gap: 6px 18px; color: #d3dadd; font-size: .94rem }
+.stepSettings label { min-height: 25px }
+#stepAuto { color: var(--step-color, #e5e5e5) }
+#stepInfo { color: var(--dim); margin-left: auto }
+#stepFields label + label { margin-left: 6px }
+.stepNav { border-top: 1px solid var(--line); padding-top: 8px }
+#stepLabel { color: #d3ecff; flex: 0 1 232px; padding-inline: 5px; text-align: center }
+#stepPrev, #stepNext { min-width: 36px; font-size: 1.25rem }
+#stepNext { margin-right: 10px }
+#stepProblem:enabled { color: #ffd499; background: #4a3825 }
+#stepProblem:enabled:hover { background: #654623 }
+#stepDialog p { margin: 5px 0; font-size: .92rem }
+#stepWarning { color: #ffc184 }
+#stepWarning:empty { display: none }
+#stepGraph { position: relative; background: #080909 }
+#stepPlot { display: block; width: 100%; height: clamp(226px,34vh,410px); cursor: crosshair; touch-action: pan-y }
+#stepCross { position: absolute; pointer-events: none; border-left: 1px dashed #ffffff94 }
+#stepCross::after {
+  content: ""; position: absolute; width: 8px; height: 8px; left: -6px; top: var(--y);
+  margin-top: -5px; border-radius: 50%; border: 1px solid white; box-shadow: 0 0 0 1px #0008;
+}
+#stepReadout { margin: 7px 0; justify-content: space-between; color: var(--dim); font-size: .91rem }
+#stepCursor { color: var(--step-color, #e5e5e5); text-wrap: balance }
+#stepKey { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px }
+#stepKey span::before { content:""; display:inline-block; width: 7px; height: 7px; background: var(--dot); margin-right: 6px; border-radius: 50% }
+#stepStats { width: 100%; table-layout: fixed; font-size: .96rem; white-space: normal }
+#stepStats th { position: static; font-weight: 500; background: #303334 }
+#stepStats th:first-child { text-align: left; width: 18% }
+#stepStats th:last-child { width: 11% }
+#stepStats :is(td,th) { padding: 4px 7px; overflow-wrap: anywhere }
+#stepBody th { background: none; color: #d3dadd }
+#stepBody td:nth-child(2) { color: var(--step-color); font-weight: 600 }
+#stepBody td:nth-child(n+6) { color: var(--dim) }
+#stepBody button { width: 100%; min-height: 27px; padding: 3px 6px; text-align: right; background: #26343c; color: #90d3ff }
+#stepBody button:enabled:hover { background: #30556d }
+#stepBody button:disabled { background: none; color: #aaa }
+#stepBody th button { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding-inline: 5px }
+#stepBody th button span { font-size: .9em; white-space: nowrap; font-weight: 400 }
+#stepBody th button[aria-pressed=true] {
+  color: var(--step-color); border-left: 3px solid currentColor; padding-left: 2px; background: #373937;
+}
+#stepBody tr:is([data-metric="rise"],[data-metric="fall"]):not(.focus) td:nth-child(2) { color: #d3ecff }
+#stepDetails { display: none; width: 100%; color: #8bd1ff; background: #243a47 }
+#stepNote { color: var(--dim) }
+@media (max-width: 1020px) {
+  .stepBar:not(.stepNav) > * { flex: 1 1 auto; max-width: 100% }
+  .stepBar label { justify-content: space-between }
+  .stepSettings label { justify-content: flex-start }
+  #stepInfo { margin-left: 0 }
+  #stepStats :is(td,th) { padding-inline: 4px }
+}
+@media (max-width: 760px) {
+  #stepDialog { padding-inline: 8px }
+  #stepDialog .title { gap: 5px }
+  #stepDialog .title b { font-size: 1rem }
+  #stepOrigin { font-size: .8rem }
+  .stepBar, #stepFields { gap: 5px }
+  #stepFields label { justify-content: space-between; flex: 1 1 122px }
+  #stepFields input { width: 60% }
+  #stepFields label + label { margin-left: 0 }
+  #stepPlot { height: 236px }
+  #stepLabel { min-width: 168px; text-align: center; font-size: .94rem }
+  #stepNext { margin-right: 0 }
+  #stepStats, #stepBody { display: block }
+  #stepStats thead { display: none }
+  #stepBody tr {
+    display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 4px;
+    align-items: center; border-top: 1px solid var(--line); padding: 7px 0;
+  }
+  #stepStats #stepBody :is(td,th) { width: auto; padding: 0; border: 0; grid-column: span 3 }
+  #stepStats #stepBody td:nth-child(n+3):nth-child(-n+5) { grid-column: span 2 }
+  #stepStats #stepBody td:nth-child(n+6) { font-size: .86rem }
+  #stepStats #stepBody td:nth-child(6) { text-align: left }
+  #stepBody td:nth-child(n+3)::before { content: attr(data-caption) " "; color: var(--dim); font-size: .84rem }
+  #stepBody td:nth-child(n+3):nth-child(-n+5)::before { display: block; padding: 2px 6px }
+  #stepBody td:nth-child(3) span { display: block; padding: 5px 6px }
+  #stepBody button { min-height: 32px }
+  #stepBody tr:not(:has(button[aria-pressed])) { min-height: 34px }
+  #stepStats:not(.expanded) td:nth-child(n+3) { display: none }
+  #stepStats:not(.expanded) tr { padding-block: 4px }
+  #stepDetails { display: block; margin-top: 6px }
+}
+@media (min-width: 681px) {
+  #stepPeak { margin-left: auto }
+}
+@media (max-width: 680px) {
+  .stepNav { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)) }
+  #stepPrev, #stepNext { grid-column: span 2 }
+  #stepLabel { grid-column: span 8; min-width: 0 }
+  #stepPeak, #stepProblem, #stepZoom { grid-column: span 4; font-size: .9rem; text-wrap: balance }
+  #stepPeak:disabled, #stepProblem:disabled { display: none }
+  .stepNav:has(#stepPeak:disabled, #stepProblem:disabled) :is(#stepPeak,#stepProblem,#stepZoom) { grid-column: span 6 }
+  .stepNav:has(#stepPeak:disabled):has(#stepProblem:disabled) #stepZoom { grid-column: 1/-1 }
+}
+@media (max-width: 480px) {
+  #stepDialog .title { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 1px 5px }
+  #stepOrigin { text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  #stepClose { grid-area: 1/2/3/3 }
+  #stepDialog .stepBar :is(button,select) { padding-inline: 6px }
+  .stepSettings { font-size: .9rem }
+  #stepAuto, #stepFields { order: 2; width: 100% }
+  #stepStats { font-size: .92rem }
+  #stepPlot { height: clamp(194px,26vh,236px) }
 }

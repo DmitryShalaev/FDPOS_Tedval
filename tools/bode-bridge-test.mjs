@@ -79,8 +79,8 @@ test("WebUSB client and ARM firmware exchange complete sweeps over EP0", { timeo
   const table = await source.table(signal);
   assert.deepEqual(log.slice(-3).map(p => [p.request, p.length]), [[INFO, 24], [ROWS, 36], [INFO, 24]]);
   assert.deepEqual([table.from, table.to, table.mv, table.rows], [10, 1000, 1000, 3]);
-  assert.deepEqual(table.points.map(p => [p.hz, p.code, p.phase]), [[10, 0, -45], [100, 1, null], [1000, 0, -45]]);
-  assert.equal(table.points[1].gain, null);
+  assert.deepEqual(table.points.map(p => [p.hz, p.code, p.phase]), [[10, 0, -45], [100, 7, null], [1000, 0, -45]]);
+  assert.equal(table.points[1].gain, table.points[0].gain);
   assert.ok(Math.abs(table.points[0].gain - 20 * Math.log10(8)) < 1e-10);
 
   log.length = 0;
@@ -197,4 +197,159 @@ test("WebUSB client and ARM firmware exchange complete sweeps over EP0", { timeo
   checkSine((await runSweep(t7, { ...config, from: 1000, to: 1000 }, { signal }))[0], 1000, 2);
   assert.ok(!log.some(r => r.request === 0x5d));
   await t7.close();
+});
+
+test("EP0 reads reject stale metadata, abort cleanly and close active sessions", { timeout: 30_000 }, async t => {
+  const transfer = bridge(t);
+  let fault;
+  const usb = virtualUsb(async wire => {
+    const data = await transfer(wire);
+    if (data) fault?.(wire[0], data);
+    return data;
+  });
+  const { device, log } = usb;
+  const source = await connectBode(usb);
+  const config = { from: 1000, wait: 0, averages: 1, vpp: .5 };
+  const signal = new AbortController().signal;
+  log.length = 0;
+  for (const [f, wait] of [[9, 0], [10.5, 0], [30e6 + 1, 0], [10, -1], [10, .1], [10, 65536]]) {
+    await assert.rejects(source.capture(f, { ...config, wait }, false, signal), /частоту/);
+  }
+  await assert.rejects(source.capture(1000, config, true, signal), /повтора/);
+  for (const kind of ["table", "demo", "unknown"]) {
+    await assert.rejects(source.capture(1000, { ...config, source: kind }, false, signal), /генератора/);
+  }
+  const early = new AbortController();
+  early.abort();
+  await assert.rejects(source.table(early.signal), { name: "AbortError" });
+  assert.equal(log.length, 0);
+
+  // An unchanged 8-bit table id is insufficient when the headers differ.
+  fault = (req, data) => {
+    if (req === INFO && log.at(-1)?.request === ROWS) data.setUint32(16, 2000, true);
+  };
+  await assert.rejects(source.table(signal), /таблицу/);
+  fault = (req, data) => {
+    if (req === ROWS) {
+      data.setFloat64(0, -300.001, true);
+      data.setInt32(12 + 8, -32768, true); // ambiguous on T7..T9, even with a finite gain
+      data.setInt32(12 * 2 + 8, 801, true);
+    }
+  };
+  const table = await source.table(signal);
+  assert.ok(table.points.every(p => p.code && p.gain === null && p.phase === null));
+  // On a very narrow sweep all three setpoints round to the same Hz.
+  // A later partial reading cannot replace a complete one.
+  fault = (req, data) => {
+    if (req === INFO) data.setUint32(16, 10, true);
+    if (req === ROWS) data.setInt32(12 * 2 + 8, -32767, true);
+  };
+  const narrow = await source.table(signal);
+  assert.equal(narrow.points.length, 1);
+  assert.equal(narrow.points[0].phase, -45);
+
+  // A changed calibration or sequence must not be used, even if the
+  // transfer length, token, state and both channel buffers look correct.
+  for (const damage of [
+    v => v.setUint8(5, 2),
+    v => v.setUint8(7, 1),
+    v => v.setUint32(8, 1001, true),
+    v => v.setUint32(40, 2_000_000_001, true),
+    v => v.setUint32(56, 65536, true),
+    v => v.setBigUint64(32, 19_000_000_000_001n, true)
+  ]) {
+    log.length = 0;
+    fault = (req, data) => {
+      if (req === STATUS && data.getUint8(4) === 3) damage(data);
+    };
+    await assert.rejects(runSweep(source, config, { signal }), /формата/);
+    assert.ok(!log.some(p => p.request === CH1));
+    stopped(log);
+  }
+  for (const cancel of [false, true]) {
+    log.length = 0;
+    const controller = new AbortController();
+    fault = (req, data) => {
+      if (req !== STATUS || log.at(-1)?.request !== CH2) return;
+      if (cancel) controller.abort();
+      else data.setUint32(16, data.getUint32(16, true) + 1, true);
+    };
+    await assert.rejects(runSweep(source, config, { signal: controller.signal, onPoint: assert.fail }),
+      cancel ? { name: "AbortError" } : /прерван/);
+    stopped(log);
+  }
+
+  fault = undefined;
+  log.length = 0;
+  const external = await runSweep(source, { ...config, source: "external", offset: 1, to: 1500 }, { signal });
+  assert.equal(external.length, 1);
+  assert.deepEqual(log.filter(p => p.request === MV).map(p => p.value), [0]);
+  assert.ok(!log.some(p => p.request === 0x5d));
+  stopped(log);
+
+  log.length = 0;
+  const pending = source.capture(1000, config, false, signal);
+  await assert.rejects(source.table(signal), /занят/);
+  await assert.rejects(source.capture(1000, config, false, signal), /занят/);
+  const pair = await pending;
+  assert.equal(pair.boxcar, 12);
+  for (const changed of [{ wait: 1 }, { vpp: 1 }, { offset: .1 }, { external: true }]) {
+    await assert.rejects(source.capture(1000, { ...config, ...changed }, true, signal), /повтора/);
+  }
+  await assert.rejects(source.capture(1001, config, true, signal), /повтора/);
+  assert.ok(!log.some(p => p.request === NEXT));
+  await Promise.all([source.stop(), source.stop()]);
+  stopped(log);
+  assert.equal(log.filter(p => p.request === STOP).length, 1);
+  log.length = 0;
+  fault = (req, data) => {
+    if (req === STATUS && data.getUint8(4) === 3) data.setUint32(16, pair.sequence - 1, true);
+  };
+  await assert.rejects(runSweep(source, config, { signal }), /старой записи/);
+  assert.ok(!log.some(p => p.request === CH1));
+  stopped(log);
+  fault = undefined;
+
+  // Release the device while a channel transfer is in progress. Drain
+  // the response, skip CH2 and confirm STOP before closing the interface.
+  log.length = 0;
+  let closed;
+  device.beforeSend = ([request]) => { if (request === CH1) closed = source.close(); };
+  await assert.rejects(source.capture(1000, config, false, signal), { name: "AbortError" });
+  await closed;
+  stopped(log);
+  assert.ok(!log.some(p => p.request === CH2));
+  assert.equal(device.opened, false);
+  await source.close();
+  assert.equal(log.filter(p => p.request === STOP).length, 1);
+});
+
+test("raw PWM preserves the first and last sample when the record exceeds 32 periods", async t => {
+  const arm = bridge(t);
+  let count;
+  const usb = virtualUsb(async wire => {
+    const [request, value, bytes] = wire;
+    const data = await arm(wire);
+    if (request === STATUS && data?.getUint8(4) === 3) {
+      // A valid 23k-sample header with a denser time span. The nominal
+      // request does not define the analysis window for an arbitrary pulse.
+      count = data.getUint32(24, true);
+      data.setBigUint64(32, 125000000n, true);
+    }
+    if (request === CH1 && !(value & 255)) data.setUint16(0, 0, true);
+    if (request === CH2 && (value & 255) * 4096 + bytes === count * 2)
+      data.setUint16(bytes - 2, 32192, true);
+    return data;
+  });
+  const link = await connectBode(usb);
+  try {
+    const pair = await link.capture(1000, { source: "external", rawSamples: true, wait: 0 });
+    assert.ok(count > 4096);
+    assert.equal(pair.ch1.length, count);
+    assert.equal(pair.ch2.length, count);
+    assert.equal(pair.ch1[0], 0);
+    assert.equal(pair.ch2.at(-1), 32192);
+  } finally {
+    await link.close();
+  }
 });

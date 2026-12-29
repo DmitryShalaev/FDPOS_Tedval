@@ -222,25 +222,25 @@ def screenshot(image):
     t.w(SYS + 0xFA6, "HH", 1, 0)
     closed = []
 
-    def seek(fp, unused, position, hi):
-        nonlocal cursor
-        assert position == 70 and not hi
-        cursor = position
-        return seek_error
+    def open_bmp(fp, path, mode, unused):
+        assert mode == 1
+        t.w(fp+16, "Q", length)
+        return open_error
 
     def read(fp, dest, size, received):
         nonlocal cursor
-        assert size in (4, len(preview) - 4)
+        assert size in (70, len(preview))
+        if read_error and cursor:
+            return read_error
         piece = file[cursor:cursor + size]
         t.m.mem_write(dest, piece)
         t.w(received, "I", len(piece))
         cursor += len(piece)
 
-    t.fake(0x59B8C, lambda *_: open_error)
-    t.fake(0x5A6CC, seek)
+    t.fake(0x59B8C, open_bmp)
     t.fake(0x59F7C, read)
     t.fake(0x5A694, lambda *_: closed.append(1))
-    for file, open_error, seek_error in (
+    for file, open_error, read_error in (
         (data, 0, 0), (data[:71], 0, 0), (data[:130], 0, 0),
         (data[:70] + b"\xff" * 4, 0, 0), (data, 1, 0), (data, 0, 1),
     ):
@@ -248,7 +248,7 @@ def screenshot(image):
         closed.clear()
         t.m.mem_write(tile, b"\xff" * len(preview) + guard)
         t.call(0x35578)
-        valid = file == data and not open_error and not seek_error
+        valid = file == data and not open_error and not read_error
         expected = preview if valid else preview[:4] + bytes(len(preview) - 4)
         assert t.m.mem_read(tile, len(preview) + 8) == expected + guard
         assert len(closed) == (not open_error)
@@ -268,8 +268,8 @@ def file_indices(image):
 
         def read(fp, dest, size, received):
             assert received
-            start = 0 if size == 2 else 2
-            payload = struct.pack("<6H", count, *ids)[start:start + size]
+            assert size == 12
+            payload = struct.pack("<6H", count, *ids)
             t.m.mem_write(dest, payload)
             t.w(received, "I", len(payload) - short)
 
@@ -277,11 +277,18 @@ def file_indices(image):
             selected.append(t.r(SYS + 0xF9C, "H"))
             return 0  # stop before committing a new index
 
-        t.fake(0x59B8C, lambda *_: error)
+        def open_entry(fp, path, mode, unused):
+            assert mode == 1
+            if path == SYS+0x88C0:
+                return 4  # FR_NO_FILE, independent of the index
+            t.w(fp+16, "Q", 12)
+            return error
+
+        t.fake(0x59B8C, open_entry)
         t.fake(0x59F7C, read)
         t.fake(0x49BE4, lambda *_: 1 << 20)
         t.fake(write, save_file)
-        for pc in (0x34E94, 0x34134, 0x34284, 0x35EE0, 0x45714, 0x5A694):
+        for pc in (0x34E94, 0x34134, 0x34284, 0x35EE0, 0x45714, 0x5A694, 0x42CF0):
             t.fake(pc, lambda *_: None)
         sentinel = SYS + 0x8924 + 0xFFFF * 2
         t.w(sentinel, "H", 0xCAFE)
@@ -289,6 +296,8 @@ def file_indices(image):
             (4, (4, 3, 2, 1, 0), 0, 0, []),
             (5, (4, 3, 2, 1, 3), 0, 0, []),
             (3, (4, 0xFFFF, 1, 0, 0), 0, 0, []),
+            (3, (4, 2, 2, 0, 0), 0, 0, []),
+            (3, (4, 0, 2, 0, 0), 0, 0, []),
             (65535, (0,) * 5, 0, 0, []),
             (0, (0,) * 5, 1, 0, []),
             (0, (0,) * 5, 0, 1, []),
@@ -398,10 +407,10 @@ def filesystem(image):
     t.fake(0x5A1D4, write)
     for fn in (0x5A6CC, 0x5A694):
         t.fake(fn, lambda *_: None)
-    for error, short, count in ((1, 0, 5), (0, 1, 5), (0, 0, 501), (0, 0, 5)):
+    for error, short, count in ((1, 0, 5), (0, 1, 5), (0, 0, 501), (0, 0, 251), (0, 0, 250), (0, 0, 5)):
         t.call(0x36B00)
         t.call(0x36BDC)
-        valid = not error and not short and count <= 500
+        valid = not error and not short and count <= 250
         assert t.r(SYS + 0xFA0, "H") == (count if valid else 0)
         files.clear()
         t.call(0x36C54)
@@ -522,8 +531,25 @@ def scanner(image):
     assert requests == [OUT.name.encode("ascii")], requests
 
 
+def usb_product(image):
+    t = Bench(image)
+    transfers = []
+    t.fake(0x6711C, lambda *_: 0)
+    t.fake(0x6AA28, lambda ep, data, size, *_: transfers.append((ep, data, size)))
+    product = b"\x20\x03" + "V3S USB Devices".encode("utf-16le")
+    assert len(product) == 32
+    for n in (0, 1, 2, 4, 17, 30, 31, 32, 33, 38, 255, 65535):
+        t.w(0x42E68C58, "BBHHH", 128, 6, 0x302, 0x409, n)
+        t.call(0x6D078, 0x42E68C58)
+        ep, addr, length = transfers.pop()
+        assert (ep, length) == (0, min(n, 32))
+        assert bytes(t.m.mem_read(addr, 32)) == product
+    print("USB File Sharing: product length 32, short probes, no adjacent string data OK")
+
+
 def main():
     image = OUT.read_bytes()
+    usb_product(image)
     for reference in (ORIG.read_bytes(), image):
         scanner(reference)
     print("Both ARM update scanners recognized", OUT.name)

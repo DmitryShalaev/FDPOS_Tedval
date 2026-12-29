@@ -6,7 +6,13 @@
 #define G(t, o) R(t, 0x42e42880 + (o))
 #define S(t, o) R(t, 0x40544e68 + (o))
 #define PROC(a) ((void (*)(void))(uintptr_t)(a))
-#define T(en, ru) (S(unsigned char, 0x7ac) == 3 ? (ru) : (en))
+/* Two adjacent NUL-terminated literals need one address per caption.
+   sizeof(en) includes the separator, even for multibyte text. */
+static __attribute__((noinline)) const char *caption(const char *pair, unsigned offset)
+{
+    return S(unsigned char, 0x7ac) == 3 ? pair + offset : pair;
+}
+#define T(en, ru) caption(en "\0" ru, sizeof(en))
 #define TW(o) R(uint8_t, 0x42e68bb0 + (o))
 #define PX(o) R(uint16_t, 0x42e68bb0 + (o))
 #define FRAME R(unsigned, 0x430606d0)
@@ -17,6 +23,9 @@
 #define FG 0xdddddd
 #define INACTIVE 0x999999
 #define PANEL 0x222222
+/* FDSS clients recognise a modal panel by its 0x2104 RGB565 background.
+   Grid readouts use a distinct shade so they leave shortcuts available. */
+#define READOUT 0x202428
 #define KEY 0x444444
 #define PICK 0x0088ff
 #define CH1 0xffdd00

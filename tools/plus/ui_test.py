@@ -15,10 +15,11 @@ def gt911(m):
     def read(_, reg, buf, size, unused):
         if reg == 0x814E:
             assert size == 1
-            m.w(buf, "B", int(point is not None))
+            m.w(buf, "B", 0x80 | int(point is not None))
         else:
             assert reg == 0x8150 and size == 4
             m.w(buf, "HH", *point)
+        return 0
 
     def sample(pos, elapsed=16):
         nonlocal point
@@ -28,7 +29,7 @@ def gt911(m):
 
     point = None
     m.stub(0x498D4, read)
-    m.stub(0x498C4, m.service)
+    m.stub(0x498C4, lambda *_: 0)
     return sample
 
 
@@ -46,12 +47,12 @@ def pointer():
         assert m.r(TOUCH + 13, "B") == int(not patched)
     assert m.start()
     m.scene(11)
-    assert m.tap(635, 76)
+    assert m.tap(104, 81)
     updates = []
     m.stub(0x3CDC0, lambda *_: updates.append(1))
-    for pos in [(767, 110), (272, 160), (272, 160), None]:
+    for pos in [(782, 71), (272, 160), (272, 160), None]:
         sample(pos)
-        assert m.r(TOUCH + 4, "H") == 767
+        assert m.r(TOUCH + 4, "H") == 782
         m.action("poll")
     assert (value(m, "xwin"), value(m, "ywin")) == (152, 138)
     assert len(updates) == 1 and not value(m, "grab")
@@ -88,10 +89,12 @@ def menus():
     m.tap(561, 216)
     m.event(558, 218, 1)
     m.event(565, 218, 2, 558, 218)
-    assert not m.writes and not value(m, "rfOff")
+    assert not m.writes and value(m, "rfOptions") == 15
     m.scene(11)
     m.w(BASE + 0x1D314, "B", 1)
-    assert not m.tap(640, 95) and m.tap(640, 94)
+    assert not m.tap(640, 95) and not m.tap(640, 94) and m.tap(640, 93)
+    assert m.tap(104, 101) and not m.r(MODE, "I")
+    assert m.tap(104, 100)
     assert m.r(MODE, "I") == 1
     for addr, data in [(0x42E68BE0, 0x00020001), (0x42E68BE4, 17), (0x42E68C74, 0x42E65418)]:
         m.w(addr, "I", data)
@@ -118,15 +121,15 @@ def panel_labels():
     text = BASE + 0x2CE7C
     m.mem.hook_add(UC_HOOK_CODE, drawn, begin=text, end=text)
     m.scene(11)
-    assert m.tap(635, 76) and m.tap(691, 111)  # compact meter, CH2
-    assert {(106, "Вольтметр"), (145, "DC"), (142, "500.00 mV")} <= paint()
+    assert m.tap(104, 81) and m.tap(706, 72)  # compact meter, CH2
+    assert {(67, "Вольтметр"), (106, "DC"), (103, "500.00 mV")} <= paint()
     assert m.tap(780, 180) and m.tap(580, 565) and m.tap(421, 560) and m.tap(60, 560)
     assert m.r(MODE, "I") == 1
     for language, title in ((3, "Вольтметр AVG 4"), (1, "Voltmeter AVG 4")):
         m.w(SYS + 0x7AC, "B", language)
-        assert {(106, title), (145, "DC REL"), (142, "0.000 V")} <= paint()
+        assert {(67, title), (106, "DC REL"), (103, "0.000 V")} <= paint()
         near(m.r(V + 128 + 32, "d"), 0.5)
-    assert m.tap(910, 110) and not m.r(MODE, "I")
+    assert m.tap(925, 71) and not m.r(MODE, "I")
 
     # Functions (10), Files (12) and the scroll strip (19) leave the GEN
     # footer visible. The file browser and dedicated screens own the LCD.
@@ -139,6 +142,17 @@ def panel_labels():
     m.scene(10)
     m.w(SYS + 0x7AC, "B", 3)
     assert (580, "0 В") in paint()
+    m.w(BASE + 0x1D315, "B", 2)
+    assert (580, "0 В") not in paint()
+    m.w(BASE + 0x1D315, "B", 0)
+    for window in (7, 8, 9, 29, 30, 31):
+        m.w(TOUCH + 24, "10B", window, 6, 1, 2, 3, 4, 5, 6, window, 0)
+        if window == 8:
+            m.w(TOUCH + 25, "B", 7)
+            m.w(TOUCH + 32, "BB", 7, 8)
+        assert {(580, "0 В"), (317, "15 мин")} <= paint()
+        assert not m.tap(600, 116) and not m.writes
+    m.w(TOUCH + 33, "B", 0)
     m.scene(18)
     for language, zero, on in ((3, "GEN 0 В", "GEN Вкл."), (1, "GEN 0 V", "GEN On")):
         m.w(SYS + 0x7AC, "B", language)
@@ -174,7 +188,7 @@ def panel_labels():
 def acquisition():
     m = rig(watch=True)
     m.scene(11)
-    assert m.tap(635, 76) and m.tap(780, 180)
+    assert m.tap(104, 81) and m.tap(780, 180)
     m.stub(0x3BEB4, m.service)
     m.stub(0x41918, lambda *_: m.w(SYS + 0x3C, "B", 1))
     before = m.r(FRAME, "I")
@@ -226,19 +240,26 @@ def acquisition():
         for i in [32, 64, 72]:
             near(m.r(b + i, "d"), dc)
     # Each record is pure DC. Across the four records AC and total RMS
-    # must both be 1 V. Keep the prior group readable until this one ends.
-    for j in range(4):
-        dc = (-1) ** j * 1000000
+    # must both be 1 V. The first record before HOLD must not leak
+    # into the new group. Keep the last complete readings visible.
+    for j in range(-1, 4):
+        dc = 3000000 if j < 0 else (-1) ** j * 1000000
         m.w(SYS + 0x9A8, "qqqq", dc, dc, dc, 1000000)
         m.action("sample_scope")
         m.ui()
         if j < 3:
             assert m.r(V + 121, "B") == 1
             near(m.r(V + 32, "d"), 0.375)
-        if j == 0:
+        if j < 0:
+            assert m.r(V + 120, "B") == 1
             assert m.tap(260, 560) and m.tap(580, 560) and value(m, "refOn")
             m.ui()
             assert m.tap(580, 560) and m.tap(260, 560)
+            for b in (V, V + 128):
+                assert m.r(b + 120, "B") == 0
+                assert m.r(b + 121, "B") == 1
+        else:
+            assert m.r(V + 120, "B") == (j + 1) % 4
     for off, expected in ((32, 0), (40, 1), (48, 1), (56, 0)):
         near(m.r(V + off, "d"), expected)
     m.action("sample_scope")
@@ -260,6 +281,46 @@ def acquisition():
     m.ui()
     assert not m.r(V + 122, "B")
     print("Single/STOP, skipped and partial Roll, AVG 4 RMS, HOLD/REL, coupling and MIN/MAX OK")
+
+
+def roll_numbers():
+    """The oracle uses the individual samples, not RMS^2 - DC^2."""
+    import math
+    import statistics
+    from plus.lab import p
+
+    m = rig(watch=True)
+    m.w(MODE, "I", 2)
+    m.w(SYS + 0x28, "B", 1)
+    m.w(SYS + 0x3C, "B", 0)
+    m.w(0x430606F8, "I", 1)
+    last = [[], []]
+    for group in ([(3000000, 4000000), (-600000, 800000), (0, 250000), (0, 0)],
+                  [(150000001, 0), (149999999, 0)] * 2,
+                  [(1234567, 0)] * 4):
+        history = [[], []]
+        for j, (mean, ac) in enumerate(group):
+            rms = math.isqrt(mean * mean + ac * ac)
+            assert rms * rms == mean * mean + ac * ac
+            for k, dc in enumerate((mean, -mean)):
+                history[k].extend([dc - ac, dc + ac])
+                m.w(SYS + 0x9A8 + k * 96, "7q", dc + ac, dc - ac, dc, rms, dc + ac, 2 * ac,
+                    123450 + k * 1000 + j)
+            m.run(p["rollValues"] - BASE)
+            for k, samples in enumerate(history):
+                base = V + k * 128
+                assert m.r(base + 120, "B") == (j + 1) % 4
+                if j == 3:
+                    last[k] = [statistics.mean(samples) * 1e-6,
+                               math.sqrt(statistics.mean(v*v for v in samples)) * 1e-6,
+                               statistics.pstdev(samples) * 1e-6,
+                               statistics.mean(2 * a for _, a in group) * 1e-6, 123.453 + k]
+                assert m.r(base + 121, "B") == bool(last[k])
+                if last[k]:
+                    for i, expected in enumerate(last[k]):
+                        addr = 0x43060808 + 8 * k if i == 4 else base + 32 + 8 * i
+                        near(m.r(addr, "d"), expected, 1e-11)
+    print("Roll AVG4 vs independent samples: DC, RMS, AC, Vpp, F, partial groups, both inputs OK")
 
 
 def divisors():
@@ -302,13 +363,13 @@ def workload():
     assert 0 < instructions <= gate_limit, (instructions, gate_limit)
     m.waves()
     m.scene(11)
-    assert m.tap(635, 76) and m.tap(780, 180) and m.r(MODE, "I") == 2
+    assert m.tap(104, 81) and m.tap(780, 180) and m.r(MODE, "I") == 2
     m.stub(0x2ECC4, rectangle)
     m.ui()
     assert 1022 * 600 < pixels <= meter_limit, (pixels, meter_limit)
-    print(f"T8 startup gate {instructions} ARM instructions, full meter {pixels} fill pixels OK")
+    print(f"T10 startup gate {instructions} ARM instructions, full meter {pixels} fill pixels OK")
 
 
 if __name__ == "__main__":
-    for test in (pointer, menus, panel_labels, acquisition, divisors, workload):
+    for test in (pointer, menus, panel_labels, acquisition, roll_numbers, divisors, workload):
         test()

@@ -1,5 +1,6 @@
 // Compare the packaged ARM Capture Output with an electrical reference and the stock CAP reader/DAC.
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -17,6 +18,7 @@ function load(first, last) {
 for (const name of ["ArmCore", "DisplayCPU"])
     load("class " + name + " ", "globalThis." + name + "=" + name + ";");
 load("DisplayCPU.prototype.vector=function(w)", "default:return false;}};");
+legacy.cpu(decoder);
 const nm = path.join(root, "local/tools/arm-gnu-15.2.rel1/bin/arm-none-eabi-nm.exe");
 const lines = execFileSync(nm, ["-n", path.join(root, "build/math/math.elf")], {encoding:"utf8"}).split(/\r?\n/);
 function sym(name) {
@@ -37,7 +39,7 @@ function board(image) {
     return cpu;
 }
 const { modName } = JSON.parse(read("firmware.json"));
-const m = board("build/math/" + modName + ".iso");
+const m = board(legacy.image("build/math/" + modName + ".iso"));
 const stock = board("local/stock/DPOS350P-FNIRSI-2025619.iso");
 const math = sym("capture_output_math"), select = sym("capture_math_selected");
 function words(cpu, address, length) {
@@ -161,12 +163,39 @@ function nativeRecord(id, data) {
             return Math.min(limit,rem ? Math.round((values[j]*(d-rem)+values[j+1]*rem)/d) : values[j]);
         });
     }
+    // Integrate the original, unrounded ADC cells with a primitive.
+    // Every intermediate integer remains below 2^53. Check either
+    // nearest code at an exact half without treating a different
+    // interpolation kernel as the reference for a compressed waveform.
+    const prefix = [0];
+    for (const v of data) prefix.push(prefix.at(-1)+v);
+    function checkTable(where, values, n, limit, center, span, name) {
+        const actual = words(m,where,n), size = data.length;
+        if (!legacy.plus) return assert.deepEqual(actual,period(values,n,limit),name);
+        function integral(t) {
+            const j = Math.floor(t/n);
+            return prefix[j]*n + (data[j] || 0)*(t%n);
+        }
+        for (let i=0; i<n; ++i) {
+            if (hi===lo) { assert.equal(actual[i],center,name); continue; }
+            const d = n>size ? n-1 : size;
+            let total;
+            if (n>size) {
+                const p=i*(size-1), j=Math.floor(p/d);
+                total=data[j]*d+((data[j+1]??data[j])-data[j])*(p%d);
+            } else total=integral((i+1)*size)-integral(i*size);
+            const den=d*(hi-lo);
+            const expected=(center-span)*den+2*span*(hi*d-total);
+            assert.ok(2*Math.abs(actual[i]*den-expected)<=den,
+                name+" at "+i+"/"+n+" got "+actual[i]+" want "+expected/den);
+        }
+    }
     for (const [dacSize,previewSize] of [[2,31],[193,80],[617,193],[2000,1]]) {
         m.write(gen+0x2ef6,dacSize,2); m.write(gen+0xfae,previewSize,2); m.write(gen+0xfb4,1,2);
         for(let i=0;i<2000;i++) m.write(0x416431e8+2*i,65535,2);
         m.run(0x4004d880);
-        assert.deepEqual(words(m,gen+0xfb6,dacSize),period(dac,dacSize,16384),"FPGA DAC table for "+id);
-        assert.deepEqual(words(m,gen+0xe,previewSize),period(genPreview,previewSize,244),"GEN trace for "+id);
+        checkTable(gen+0xfb6,dac,dacSize,16384,midpoint,amplitude,"FPGA DAC table for "+id);
+        checkTable(gen+0xe,genPreview,previewSize,244,122,122,"GEN trace for "+id);
     }
     m.run(0x4003754c,[id]);
     const preview=words(m,sys+0x109688,m.read(sys+0x109684,2));

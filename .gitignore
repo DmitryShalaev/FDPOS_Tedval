@@ -1,3 +1,5 @@
 /local/
 /build/
 /tools/plus/__pycache__/
+/tools/esp32s3-pulse
+/testing/DPOS350P_Plus_T10d

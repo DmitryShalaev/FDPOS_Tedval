@@ -27,10 +27,10 @@ export function createScopePanel({ notify, save, reportError, onFailure }) {
   let active, link, paused, locked, haveFrame, mainScreen, busy, single, pressing;
   let recording, status = "";
   const stream = createScopeStream(screen, {
-    onStats({ fps, bytes, transport, pixels }) {
+    onStats({ fps, bytes, transport, pixels, grid }) {
       downsample();
       haveFrame = true;
-      mainScreen = isScopeScreen(pixels);
+      mainScreen = isScopeScreen(pixels, grid);
       const stats = [modes[transport], Math.ceil(bytes / 1024) + " КБ", paused ? "" : fps.toFixed(1) + " кадр/с"];
       const text = stats.filter(Boolean).join("   ·   ");
       if ($("streamStats").textContent !== text) $("streamStats").textContent = text;

@@ -23,7 +23,8 @@ try {
     await paint();
   }
   const text = id => page.locator("#" + id).textContent();
-  const screenshot = name => page.screenshot({ path: fileURLToPath(new URL(name + ".png", root)) });
+  const screenshot = name => process.argv.includes("--no-screenshots") ? undefined :
+    page.screenshot({ path: fileURLToPath(new URL(name + ".png", root)) });
   async function download(id) {
     const [item] = await Promise.all([page.waitForEvent("download"), click(id)]);
     assert.equal(await item.failure(), null);
@@ -42,6 +43,7 @@ try {
   await click("bodeTab");
   await screenshot("bode-start");
   assert.equal(await page.locator("#run").isDisabled(), true);
+  assert.equal(await page.locator("#relative").isDisabled(), true);
   await click("demo");
   await done();
   assert.equal(await text("count"), "81 / 81");
@@ -66,19 +68,58 @@ try {
   await click("autoAxis");
   assert.equal(await page.getAttribute("#autoAxis", "aria-pressed"), "true");
   await click("data");
-  assert.equal(await page.locator("tbody tr").count(), 81);
+  assert.equal(await page.locator("#table tbody tr").count(), 81);
+  await page.locator("#rcFit summary").click();
+  await page.waitForFunction(() => document.getElementById("rcSummary").textContent.includes("недоступна"));
+  assert.ok(await page.locator("#rcErrors").isHidden());
   await click("close");
   await click("files");
   assert.match((await download("saveWave")).toString(), /SIMULATED[\s\S]*Time_s;CH1_V;CH2_V/);
   const profile = await download("saveProfile");
   assert.equal(decodeProfile(profile).from, 10);
   await click("close");
+  await click("relative");
+  assert.match(await text("warning"), /сквозной проход/);
+  await click("close");
   await click("reference");
   const ref = await download("saveRef");
   assert.equal(decodeReference(ref).source, "demo");
   await click("store");
   await page.waitForFunction(() => document.getElementById("result").textContent === "PASS");
-  assert.match((await download("csv")).toString(), /SIMULATED/);
+  const stripTime = data => data.toString().replace(/Export_UTC=[^;]+/, "Export_UTC");
+  const original = stripTime(await download("csv"));
+  assert.match(original, /SIMULATED/);
+  assert.equal(await page.getAttribute("#relative", "aria-pressed"), "false");
+  await click("relative");
+  assert.equal(await page.getAttribute("#relative", "aria-pressed"), "true");
+  assert.match(await text("details"), /Относительно эталона.*81 из 81/);
+  assert.equal(await text("result"), "PASS");
+  assert.match(await text("c1"), /0\.000 дБ0\.000°/);
+  assert.match(await text("c2"), /0\.000 дБ0\.000°/);
+  assert.match(await text("legend1"), /H\/H₀/);
+  assert.equal(await page.locator("#margins").isVisible(), false);
+  assert.equal(stripTime(await download("csv")), original);
+  await click("reference");
+  assert.deepEqual(await download("saveRef"), ref);
+  await click("close");
+  await click("legend1");
+  assert.equal(await page.locator("#legend2").isVisible(), false);
+  await click("legend1");
+  await click("unwrap");
+  assert.equal(await page.getAttribute("#unwrap", "aria-pressed"), "true");
+  for (const width of [320, 390, 640, 641, 679, 680, 681, 750, 751, 800, 819, 820, 821, 880, 881, 1024, 1366]) {
+    await page.setViewportSize({ width, height: 768 });
+    await paint();
+    const overflow = await page.evaluate(() => [...document.querySelectorAll("header button, #bodePanel nav button")]
+      .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
+    assert.deepEqual(overflow, [], "Overflow in Bode tabs at " + width + " px");
+    assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth), "Window overflow at " + width + " px");
+  }
+  await screenshot("bode-relative");
+  await page.locator('[data-mode="both"]').click();
+  await paint();
+  assert.equal(await page.getAttribute("#unwrap", "aria-pressed"), "false");
+  assert.equal(await text("result"), "PASS");
   assert.equal((await download("png")).readUInt32BE(), 0x89504e47);
   for (const [width, height] of [[1024, 600], [1280, 720], [390, 844]]) {
     await page.setViewportSize({ width, height });
@@ -89,21 +130,47 @@ try {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.selectOption("#model", "low");
   await page.check("#refine");
+  await click("relative");
   await click("run");
   await done();
+  assert.equal(await page.getAttribute("#relative", "aria-pressed"), "false");
   assert.match(await text("quality"), /Срез −3 дБ/);
   assert.match(await text("result"), /FAIL/);
   assert.ok(parseInt(await text("count")) > 81);
+  const refined = stripTime(await download("csv"));
+  await click("relative");
+  assert.ok((await text("details")).includes("81 из " + parseInt(await text("count"))));
+  assert.equal(await text("result"), "FAIL");
+  assert.equal(stripTime(await download("csv")), refined);
+  await click("data");
+  assert.match(await text("heading"), /Исходные/);
+  await page.locator("#rcFit summary").click();
+  await page.waitForSelector("#rcErrors:visible");
+  assert.match(await text("rcSummary"), /ДЕМО · ФНЧ/);
+  const fit = JSON.parse((await download("rcSave")).toString());
+  assert.equal(fit.status, "ok");
+  assert.equal(fit.source, "demo");
+  assert.ok(Math.abs(fit.fcHz - 1000) < .1);
+  assert.ok(Math.abs(fit.crossing.phaseDeg + 45) < .01);
+  assert.equal(fit.residuals.length, fit.accepted);
+  await screenshot("bode-rc");
+  for (const width of [320, 760, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await paint();
+    assert.ok(await page.locator("#sheet").evaluate(d => d.scrollWidth <= d.clientWidth + 1));
+  }
+  await click("close");
   await click("files");
   assert.match((await download("report")).toString(), /FAIL/);
   await click("close");
   await click("reference");
   await click("removeRef");
+  assert.equal(await page.getAttribute("#relative", "aria-pressed"), "false");
   await click("reference");
   await file("loadRef", Buffer.from("invalid"));
   await page.locator("#warning:not(:empty)").waitFor();
   await file("loadRef", ref);
-  await page.locator("dialog").waitFor({ state: "hidden" });
+  await page.locator("#sheet").waitFor({ state: "hidden" });
   await page.locator("#from").fill("1000");
   await page.selectOption("#fromUnit", "kHz");
   assert.equal(await page.inputValue("#from"), "1");
@@ -116,7 +183,7 @@ try {
   await screenshot("bode-wave");
   await click("files");
   await file("loadProfile", profile);
-  await page.locator("dialog").waitFor({ state: "hidden" });
+  await page.locator("#sheet").waitFor({ state: "hidden" });
   assert.equal(await page.inputValue("#points"), "81");
   assert.equal(await page.inputValue("#vpp"), "1");
   await page.selectOption("#averages", "auto");
@@ -148,8 +215,10 @@ try {
   assert.equal(await page.inputValue("#to"), "1.259");
   await page.selectOption("#preset", "low");
   await click("data");
-  const row = page.locator("tbody tr").nth(40);
-  assert.equal(await row.locator("td").nth(7).textContent(), "-0.25000");
+  const row = page.locator("#table tbody tr").nth(40);
+  const headers = await page.locator("#table th").allTextContents();
+  assert.equal(await row.locator("td").nth(headers.indexOf("DC1, В")).textContent(), "-0.25000");
+  assert.match(await row.locator("td").nth(headers.indexOf("Групповая задержка")).textContent(), /[0-9] (?:н|мк|м)?с$/);
   await row.click();
   await page.locator("#recordHz").waitFor();
   assert.equal(await page.inputValue("#recordHz"), "1000");
@@ -237,11 +306,26 @@ try {
   // ARM peripheral simulator, including the stock FDSS descriptor.
   const exchange = bridge({ after: callback => { shutdown = callback; } });
   const requests = [];
-  let t7 = false;
+  let t7 = false, synthetic, toneRow;
   await page.exposeFunction("testTransfer", async wire => {
     requests.push(wire);
     if (t7 && wire[0] === 0x5c) return null;
     const v = await exchange(wire);
+    // Keep the ARM status and calibration. Replace only the virtual Q6
+    // payload with a known frequency and phase for each command.
+    if (synthetic && wire[0] === 0x55 && v?.getUint8(4) === 3) toneRow = v;
+    if (synthetic && (wire[0] === 0x58 || wire[0] === 0x59)) {
+      const out = wire[0] === 0x59, i = (toneRow.getUint32(8, true) - 990) / 10;
+      const rate = Number(toneRow.getBigUint64(32, true)) / (1000 * toneRow.getUint32(28, true));
+      const f = synthetic.frequencies[i], phase = out ? synthetic.phases[i] * Math.PI / 180 : 0;
+      const ratio = 10 ** ([-10, -9, 3, -8][i] / 20) * toneRow.getUint32(40, true) / toneRow.getUint32(44, true);
+      const amplitude = out ? 8000 * ratio : 8000;
+      const zero = 64 * toneRow.getInt32(out ? 52 : 48, true);
+      for (let b = 0; b < v.byteLength; b += 2) {
+        const sample = (wire[1] & 255) * 2048 + b / 2;
+        v.setUint16(b, Math.round(zero + amplitude * Math.sin(2 * Math.PI * f * sample / rate + phase)), true);
+      }
+    }
     return v && Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64");
   });
   await page.addInitScript(() => {
@@ -270,6 +354,23 @@ try {
   await click("fetch");
   await page.waitForFunction(() => document.getElementById("count").textContent === "3 / 3");
   assert.match((await download("csv")).toString(), /Source=table/);
+  await click("reference");
+  const tableRef = await download("saveRef");
+  await click("store");
+  await click("fetch");
+  await page.waitForFunction(() => !document.getElementById("relative").disabled);
+  const beforeRatio = requests.length;
+  await click("relative");
+  assert.match(await text("details"), /пар 2 из 3/);
+  assert.equal(await text("result"), "FAIL");
+  assert.match(await text("c1"), /0\.000 дБ0\.000°/);
+  await click("reference");
+  await file("loadRef", tableRef);
+  await page.locator("#sheet").waitFor({ state: "hidden" });
+  await click("relative");
+  assert.match(await text("warning"), /нет настроек GEN/);
+  await click("removeRef");
+  assert.equal(requests.length, beforeRatio);
   await page.fill("#from", "1000");
   await page.fill("#wait", "0");
   await page.fill("#to", "30");
@@ -307,6 +408,86 @@ try {
   assert.match(await text("notice"), /GEN без изменений/);
   assert.doesNotMatch(await text("notice"), /Проверьте выход GEN/);
   assert.equal(requests.filter(r => r[0] === 0x51).at(-1)[1], 0);
+  synthetic = { frequencies: [990, 1005, 1005, 1020], phases: [-149, -170, 170, 169] };
+  await page.fill("#vpp", "1");
+  await click("zeroOffset");
+  await page.selectOption("#toUnit", "Hz");
+  await page.fill("#from", "990");
+  await page.fill("#to", "1020");
+  await page.selectOption("#spacing", "linear");
+  await page.fill("#points", "4");
+  await click("run");
+  await done();
+  synthetic = undefined;
+  const repeatedCsv = stripTime(await download("csv"));
+  const data = repeatedCsv.split(/\r?\n/).filter(s => /^\d+;/.test(s)).map(s => s.split(";"));
+  assert.deepEqual(data.map(cells => +cells[1]), [990, 1000, 1010, 1020]);
+  assert.ok(Math.abs(+data[1][2] - 1005) < .001 && data[1][2] === data[2][2]);
+  assert.ok(data.every(cells => cells.at(-1) === ""));
+  assert.match(repeatedCsv, /Level_dB=-3; left_Hz=; right_Hz=1012\./);
+  assert.match(repeatedCsv, /; Q=\r?\n/);
+  const canvas = await page.locator("#plot").boundingBox();
+  await page.mouse.click(canvas.x + canvas.width / 3, canvas.y + canvas.height / 2);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(canvas.x + 2 * canvas.width / 3, canvas.y + canvas.height / 2);
+  await page.keyboard.up("Shift");
+  await paint();
+  const checkSelected = async () => {
+    assert.match(await text("c1"), /1\.000 кГц-9\.00 дБ/);
+    assert.match(await text("c2"), /1\.010 кГц3\.00 дБ/);
+    assert.match(await text("delta"), /10 Гц12\.00 дБ/);
+    assert.match(await text("details"), /C1 1005\.00 Гц .*C2 1005\.00 Гц .*Δ 0\.00 Гц/);
+  };
+  await checkSelected();
+  await click("unwrap");
+  assert.match(await text("delta"), /—$/);
+  await page.selectOption("#axisKey", "x");
+  await click("zoomIn");
+  await checkSelected();
+  await click("xScale");
+  await checkSelected();
+  assert.equal(stripTime(await download("csv")), repeatedCsv);
+  await page.selectOption("#preset", "cursors");
+  assert.equal(await page.inputValue("#from"), "1");
+  assert.equal(await page.inputValue("#to"), "1.01");
+  await page.locator('[data-mode="wave"]').click();
+  await paint();
+  assert.equal(await page.inputValue("#recordHz"), "1000");
+  await page.selectOption("#recordHz", "1010");
+  await paint();
+  assert.match(await text("c1"), /1\.010 кГц/);
+  await click("files");
+  assert.match((await download("saveWave")).toString(), /Frequency_Hz=1010;/);
+  await click("close");
+
+  // Both source phases advance by less than half a turn in opposite directions.
+  await page.locator('[data-mode="both"]').click();
+  await page.selectOption("#fromUnit", "Hz");
+  await page.selectOption("#toUnit", "Hz");
+  await page.fill("#from", "990");
+  await page.fill("#to", "1020");
+  synthetic = { frequencies: [990, 1000, 1010, 1020], phases: [0, 150, 300, 450] };
+  await click("run");
+  await done();
+  await click("reference");
+  await click("store");
+  synthetic.phases = [0, -150, -300, -450];
+  await click("run");
+  await done();
+  synthetic = undefined;
+  const beforeTurns = stripTime(await download("csv"));
+  await click("relative");
+  const area = await page.locator("#plot").boundingBox();
+  await page.mouse.click(area.x + area.width * 0.15, area.y + area.height / 2);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(area.x + area.width * 0.85, area.y + area.height / 2);
+  await page.keyboard.up("Shift");
+  await paint();
+  const degrees = async () => parseFloat(await page.locator("#delta span").last().textContent());
+  assert.ok(Math.abs(Math.abs(await degrees()) - 180) < .1, await text("delta"));
+  await click("unwrap");
+  assert.ok(Math.abs(await degrees() + 900) < .1, await text("delta"));
+  assert.equal(stripTime(await download("csv")), beforeTurns);
   await click("connect");
   await page.waitForFunction(() => document.getElementById("link").textContent === "USB отключён");
   // T7 must ask the operator to clear a T8 profile's nonzero bias.
@@ -317,7 +498,7 @@ try {
   await page.waitForFunction(() => document.getElementById("link").textContent.includes("USB T7"));
   await click("files");
   await file("loadProfile", biasedProfile);
-  await page.locator("dialog").waitFor({ state: "hidden" });
+  await page.locator("#sheet").waitFor({ state: "hidden" });
   const t7Start = requests.length;
   assert.equal(await page.inputValue("#offset"), "-0.25");
   await click("single");

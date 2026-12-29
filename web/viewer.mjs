@@ -1,6 +1,6 @@
-import { chooseScope, openScope, readFrameData, measureIdleCadence, sendTouch } from "./usb-display.mjs?v=5f04d3ecc141";
+import { chooseScope, openScope, readFrameData, measureIdleCadence, sendTouch } from "./usb-display.mjs?v=72d0b0c29818";
 import { ScopeTouch } from "./touch.mjs?v=0ca0593c8bdd";
-import { toImageData } from "./lcd.mjs?v=2b2d6135749c";
+import { toImageData } from "./lcd.mjs?v=e31878ddfd63";
 import { FunctionFeedback } from "./function-feedback.mjs?v=6bb9ac61a213";
 
 const connect = document.querySelector("#connect");
@@ -380,9 +380,11 @@ function summarizeScope(name, samples, action) {
   return `Scope ${name} · ${frames.length} samples · mean wait ${mean(frames.map(f => f.waitMs)).toFixed(1)} ms · mean ${action} ${mean(frames.map(f => f.prepareMs)).toFixed(1)} ms · mean preceding UI interval ${interval}`;
 }
 
-function summarizeIdle({intervals, elapsedMs}) {
-  if (!intervals || !elapsedMs) return "Scope UI without captures · insufficient UI updates or timer resolution";
-  return `Scope UI without captures · ${intervals} intervals in ${elapsedMs} ms · mean ${(elapsedMs / intervals).toFixed(1)} ms · ${(1000 * intervals / elapsedMs).toFixed(1)} updates/s`;
+function summarizeIdle({intervals, elapsedMs, fps, deviceElapsedMs, clockDeltaPct}) {
+  if (fps === null) return "Scope UI without captures · insufficient UI updates or timer resolution";
+  const device = clockDeltaPct === null ? "" :
+    ` · device mean ${(deviceElapsedMs / intervals).toFixed(1)} ms · device time vs PC ≈ ${clockDeltaPct.toFixed(1)}% (±1 update)`;
+  return `Scope UI without captures · ${fps.toFixed(1)} updates/s · ${intervals} updates in ${elapsedMs.toFixed(1)} ms on PC` + device;
 }
 
 async function comparePreparation(session, signal) {

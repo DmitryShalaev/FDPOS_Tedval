@@ -1,7 +1,7 @@
 // Standalone browser DSP checks. No device, DOM or simulated I/O required.
 import assert from "node:assert/strict";
 import {
-  frequencyGrid, refinement, analyzeCapture, averagePoint, markers, compare, unwrapPhase, loopMargins
+  frequencyGrid, refinement, analyzeCapture, averagePoint, markers, compare, unwrapPhase, loopMargins, groupDelay, relativeResponse
 } from "../web/bode-analysis.mjs";
 
 function near(actual, expected, tolerance = 1e-8) {
@@ -18,6 +18,18 @@ function gridTests() {
   assert.deepEqual(frequencyGrid({ from: 10, to: 13, points: 501 }), [10, 11, 12, 13]);
   assert.deepEqual(frequencyGrid({ from: 12.5, to: 12.5 }), [13]);
   assert.deepEqual(frequencyGrid({ from: 10.1, to: 10.4, points: 2 }), [10]);
+  // Fractional settings survive profile import. Comparisons must keep
+  // the actual rounded commands, including a sweep reduced to one row.
+  for (const [from, to] of [[12.5, 12.5], [10.1, 10.4], [1000.1, 9999.9]])
+    for (const spacing of ["linear", "log"]) {
+      const config = { from, to, spacing, points: 7, source: "usb", averages: 1, vpp: 1, wait: 0 };
+      const grid = frequencyGrid(config);
+      const samples = [...grid, grid.at(-1) + 1].map(hz => ({ hz, measuredHz: hz, code: 0, phase: 15, gain: 1 }));
+      const ratio = relativeResponse(samples, config, { source: "usb", config, points: samples });
+      assert.equal(ratio.matched, grid.length);
+      assert.ok(ratio.points.slice(0, -1).every(p => p.code === 0 && p.gain === 0 && p.phase === 0));
+      assert.equal(ratio.points.at(-1).code, 6);
+    }
   assert.deepEqual(frequencyGrid({ from: 30_000_000 }), [30_000_000]);
   assert.deepEqual(frequencyGrid({ from: 9e6, to: 10e6, points: 3, spacing: "linear" }),
     [9e6, 9.5e6, 10e6]);
@@ -139,6 +151,45 @@ function signalTests() {
     assert.throws(() => analyzeCapture({ ...through, ...opts }, 12000), RangeError);
   }
   assert.throws(() => analyzeCapture({ ...through, ch2: new Uint16Array(3) }, 12000), TypeError);
+}
+
+function decimationTests() {
+  const setHz = 12000, freq = 12216;
+  for (const [cycles, boxcar] of [[4, 8], [64, 2], [64, 50]]) {
+    const rate = setHz * cycles, n = 4097, x = Math.PI * setHz / rate;
+    const correction = boxcar * Math.sin(x / boxcar) / Math.sin(x);
+    // Generate full-rate samples, then perform the same integer averaging
+    // as EP0. Include a frequency mismatch within the accepted ±2% range.
+    const raw = capture({ freq, rate: rate * boxcar, n: n * boxcar,
+      amp1: 8192, amp2: 8192, bias1: -1024, bias2: 2048 });
+    const compress = data => Uint16Array.from({ length: n }, (_, i) => {
+      let sum = 0;
+      for (let j = 0; j < boxcar; ++j) sum += data[i * boxcar + j];
+      return Math.round(sum / boxcar);
+    });
+    const pair = { ...raw, rate, correction, ch1: compress(raw.ch1), ch2: compress(raw.ch2) };
+    const old = analyzeCapture(pair, setHz);
+    const p = analyzeCapture({ ...pair, boxcar }, setHz);
+    assert.equal(p.code, 0);
+    assert.equal(old.acCorrection, correction);
+    const measured = Math.PI * p.measuredHz / rate;
+    near(p.acCorrection, boxcar * Math.sin(measured / boxcar) / Math.sin(measured), 1e-14);
+    near(p.measuredHz, freq, .01);
+    near(p.vpp1, 4, .0001);
+    near(p.vpp2, 2, .0001);
+    near(p.dc1, -.25, .00015);
+    near(p.dc2, .25, .0001);
+    near(p.gain, old.gain, 1e-12);
+    near(p.phase, old.phase, 1e-12);
+    if (cycles === 4) assert.ok(Math.abs(old.vpp1 - 4) > .01);
+    pair.ch1[0] = 0;
+    const alt = analyzeCapture({ ...pair, boxcar }, setHz);
+    assert.equal(alt.code, 1);
+    near(alt.vpp2, 2, .0001);
+  }
+  for (const boxcar of [0, -1, 51, 2.5, "12", NaN]) {
+    assert.throws(() => analyzeCapture({ ...capture(), boxcar }, setHz), RangeError);
+  }
 }
 
 function dcTests() {
@@ -269,6 +320,41 @@ function markerTests() {
   assert.equal(markers(lobes).q, null);
 }
 
+function observedFrequencyTests() {
+  const config = { source: "usb", from: 990, to: 1020, points: 4, spacing: "linear", vpp: 1, averages: 1, wait: 0 };
+  const make = f => [990, 1000, 1010, 1020].map((hz, i) => Object.freeze({
+    ...point(hz, [-10, -9, 3, -8][i], [-149, -170, 170, 169][i]),
+    measuredHz: [990, 1005, f, 1020][i]
+  }));
+  const increasing = make(1006), flat = increasing.map(p => point(p.hz));
+  assert.ok(markers(increasing).q > 0);
+  assert.equal(loopMargins(increasing).length, 3);
+  assert.equal(unwrapPhase(increasing)[2].phase, -190);
+  for (const f of [1005, 1004.9]) {
+    const data = make(f), m = markers(data);
+    assert.deepEqual(groupDelay(data), [null, null, null, null]);
+    assert.deepEqual(unwrapPhase(data).map(p => p.phase), [-149, -170, 170, 169]);
+    assert.equal(m.levels[0].left, null);
+    near(m.levels[0].right, 1010 * (1020 / 1010) ** (3 / 11));
+    assert.equal(m.q, null);
+    assert.equal(m.resonance, false);
+    assert.equal(loopMargins(data).length, 1);
+    assert.deepEqual(refinement(data), [995, 1015]);
+    const tolerance = { gainTol: 30, phaseTol: 60 };
+    assert.equal(compare([point(1005)], data, tolerance).rows[0].status, "NO_REFERENCE");
+    assert.equal(compare(data, data, tolerance).status, "PASS");
+    for (const [test, base] of [[data, flat], [flat, data]]) {
+      const ratio = relativeResponse(test, config, { source: "usb", config, points: base });
+      assert.equal(ratio.matched, 4);
+      assert.equal(ratio.points[2].gapBefore, true);
+      assert.equal(markers(ratio.points).q, null);
+    }
+    const base = [flat[0], flat[1], { ...point(1008), measuredHz: 1011 }, ...flat.slice(2)];
+    const ratio = relativeResponse(flat, config, { source: "usb", config, points: base });
+    assert.equal(ratio.points[2].gapBefore, true);
+  }
+}
+
 function phaseTests() {
   const phase = [150, -170, -10, 150, -150, 120, 0, -175, 175, -179];
   const points = phase.map((v, i) => point(10 + i, 0, v, i === 6 ? 1 : 0));
@@ -276,7 +362,34 @@ function phaseTests() {
   assert.deepEqual(shown.map(p => p.phase), [150, 190, 350, 510, 570, 480, 0, -175, -185, -179]);
   assert.deepEqual(points.map(p => p.phase), phase);
   assert.deepEqual(unwrapPhase([]), []);
+  const ambiguous = unwrapPhase([point(10, 0, 170), point(20, 0, -170), point(30, 0, 10), point(40, 0, 25)]);
+  assert.deepEqual(ambiguous.map(p => p.phase), [170, 190, 10, 25]);
+  assert.equal(ambiguous[2].phaseBreak, true);
   const cfg = { gainTol: 0.01, phaseTol: 0.01 };
+  for (const step of [179.99999999999997, 180.00000000000003]) {
+    const samples = [point(100, -1, -177), point(200, 1, step - 177), point(300, 2, 4)];
+    assert.equal(unwrapPhase(samples)[1].phaseBreak, true);
+    assert.deepEqual(groupDelay(samples), [null, null, null]);
+    assert.deepEqual(loopMargins(samples), []);
+    assert.equal(compare([point(150)], samples, cfg).rows[0].status, "NO_REFERENCE");
+  }
+  for (const step of [180 - 1e-10, 180 + 1e-10]) {
+    const samples = [point(100, -1, -177), point(200, 1, step - 177), point(300, 2, 4)];
+    assert.equal(unwrapPhase(samples)[1].phaseBreak, undefined);
+    assert.ok(Number.isFinite(groupDelay(samples)[1]));
+  }
+  for (const flag of ["gapBefore", "phaseBreak"]) {
+    const ref = [point(10, 1, -15), { ...point(40, -1, -65), [flag]: true }, point(60, -3, -110)];
+    for (const native of [true, false]) {
+      assert.deepEqual(groupDelay(ref, native), [null, null, null]);
+      assert.deepEqual(groupDelay([point(5), ...ref], native), [null, null, null, null]);
+      assert.deepEqual(loopMargins(ref, native), []);
+      assert.equal(compare([point(20, 0, -40)], ref,
+        { ...cfg, referenceUnwrapped: native }).rows[0].status, "NO_REFERENCE");
+    }
+    assert.equal(compare(ref, ref, cfg).status, "PASS");
+    assert.deepEqual(refinement(ref), [49]);
+  }
   // Native phase may already span a whole turn. Taking the short arc
   // would reverse the sign of the transfer at the middle frequency.
   const native = [point(100, 0, 90), point(400, 0, -270)];
@@ -286,6 +399,46 @@ function phaseTests() {
   const principal = [point(100, 0, -175), point(400, 0, 175)];
   assert.equal(compare([point(200, 0, 180)], principal, cfg).status, "PASS");
   assert.equal(compare([point(200)], principal, { ...cfg, referenceUnwrapped: true }).status, "PASS");
+  const half = [point(100, 0, 90), point(400, 0, -90)];
+  assert.equal(compare([point(200)], half, cfg).rows[0].status, "NO_REFERENCE");
+  assert.equal(compare(half, half, cfg).status, "PASS");
+  assert.equal(compare([point(200)], half, { ...cfg, referenceUnwrapped: true }).status, "PASS");
+}
+
+function groupDelayTests() {
+  assert.deepEqual(groupDelay([]), []);
+  assert.deepEqual(groupDelay([point(10)]), [null]);
+  assert.deepEqual(groupDelay([point(10), point(20)]), [null, null]);
+  const phase = f => -160 - 0.18 * f - 0.0001 * f ** 2;
+  const principal = x => ((x % 360 + 540) % 360) - 180;
+  const grid = [10, 90, 150, 360, 610, 900];
+  const raw = grid.map(hz => {
+    const measuredHz = hz * 1.01;
+    return Object.freeze({ ...point(hz, 1, principal(phase(measuredHz))), measuredHz });
+  });
+  const native = grid.map(hz => ({ ...point(hz, 1, phase(hz)), measuredHz: hz * .99 }));
+  for (const [data, table] of [[raw, false], [native, true]]) {
+    const delays = groupDelay(data, table);
+    assert.equal(delays[0], null);
+    assert.equal(delays.at(-1), null);
+    for (let i = 1; i < data.length - 1; ++i) {
+      const f = table ? data[i].hz : data[i].measuredHz;
+      near(delays[i], (.18 + .0002 * f) / 360, 1e-15);
+    }
+  }
+  const gapped = raw.map((p, i) => i === 2 ? { ...p, code: 4 } : p);
+  const delays = groupDelay(gapped);
+  assert.deepEqual(delays.slice(0, 4), [null, null, null, null]);
+  near(delays[4], groupDelay(raw)[4]);
+  const trio = [point(10, 0, 179), point(20, 0, -179), point(30, 0, -177)];
+  near(groupDelay(trio)[1], -2 / 3600);
+  near(groupDelay(trio.map(p => ({ ...p, measuredHz: undefined })))[1], -2 / 3600);
+  assert.equal(groupDelay(trio, true)[1], null);
+  for (const change of [{ phase: -1 }, { phase: 359 }, { phase: NaN }, { measuredHz: 10 },
+    { measuredHz: 31 }, { measuredHz: null }, { hz: 30 }, { hz: 0 }, { code: 1 }]) {
+    assert.equal(groupDelay([trio[0], { ...trio[1], ...change }, trio[2]])[1], null);
+  }
+  assert.deepEqual(groupDelay([point(1), point(2), point(3)]), [null, 0, null]);
 }
 
 function marginTests() {
@@ -330,7 +483,87 @@ function referenceTests() {
   assert.throws(() => compare([], ref, { ...cfg, phaseTol: -1 }), RangeError);
 }
 
-for (const test of [gridTests, signalTests, dcTests, repeatTests, markerTests, phaseTests, marginTests, referenceTests]) {
+function relativeTurns() {
+  const config = { from: 100, to: 300, points: 3, spacing: "linear", vpp: 1, averages: 1, wait: 0 };
+  for (const source of ["usb", "table"]) {
+    const settings = { ...config, source };
+    const falling = [point(100), point(200, 1, -150), point(300, -1, source === "usb" ? 60 : -300)];
+    const rising = [point(100), point(200, 0, 150), point(300, 0, source === "usb" ? -60 : 300)];
+    const view = (test, base) => relativeResponse(test, settings, { source, config: settings, points: base }).points;
+    for (const [a, b, sign] of [[falling, rising, 1], [rising, falling, -1]]) {
+      const transfer = view(a, b);
+      assert.deepEqual(transfer.map(p => p.phase), [0, sign * 60, sign * 120]);
+      assert.deepEqual(unwrapPhase(transfer).map(p => p.phase), [0, sign * -300, sign * -600]);
+      assert.deepEqual(groupDelay(transfer), [null, null, null]);
+      assert.deepEqual(loopMargins(transfer), []);
+    }
+  }
+  // An extra valid reference row resolves a turn. An ambiguous reference
+  // row resets the branch even if both endpoints are otherwise usable.
+  const settings = { ...config, source: "usb", points: 2, refine: true };
+  const skipped = mid => relativeResponse([point(100), point(300)], settings, {
+    source: "usb", config: settings, points: [point(100), point(200, 0, mid), point(300, 0, 60)]
+  }).points;
+  assert.deepEqual(unwrapPhase(skipped(-150)).map(p => p.phase), [0, 300]);
+  assert.equal(skipped(180)[1].phaseBreak, true);
+}
+
+function relativeTests() {
+  const config = Object.freeze({ source: "usb", from: 10, to: 1000, points: 3, spacing: "log",
+    vpp: 1, offset: 0, averages: 4, wait: 50, refine: true });
+  const base = Object.freeze([point(10, .25, 179), point(100, .1, -179), point(1000, .05, 0)].map(Object.freeze));
+  const ref = Object.freeze({ source: "usb", config: { ...config, offset: undefined, refine: false }, points: base });
+  const points = Object.freeze([point(10, .5, -179), point(32), point(100, -2, 179), point(316), point(1000, -6, -45)]
+    .map(Object.freeze));
+  const tolerance = { gainTol: 2, phaseTol: 10 };
+  const comparison = compare(points, base, tolerance);
+  const ratio = relativeResponse(points, config, ref);
+  assert.equal(ratio.matched, 3);
+  assert.deepEqual(ratio.points.map(p => p.gain), [.25, null, -2.1, null, -6.05]);
+  assert.deepEqual(ratio.points.map(p => p.phase), [2, null, -2, null, -45]);
+  assert.deepEqual(ratio.points.map(p => p.hz), points.map(p => p.hz));
+  assert.ok(ratio.points.every(p => !("gainSd" in p) && !("vpp1" in p)));
+  assert.equal(comparison.comparable, 5);
+  assert.deepEqual(compare(points, base, tolerance), comparison);
+  assert.deepEqual(markers(ratio.points).levels[0].crossings, []);
+  for (const change of [{ source: "demo" }, { source: "table" }, { source: "external" }, { external: true },
+    { points: 4 }, { from: 100 }, { to: 2000 }, { vpp: .5 }, { offset: .1 }, { wait: 45 },
+    { averages: 2 }, { spacing: "linear" }]) {
+    assert.equal(relativeResponse(points, { ...config, ...change }, ref).matched, 0);
+  }
+  for (const bad of [null, { ...ref, source: null }, { ...ref, config: null }])
+    assert.equal(relativeResponse(points, config, bad).matched, 0);
+  const altered = p => ({ ...ref, points: [p] });
+  for (const change of [{ code: 1 }, { measuredHz: 10.21 }, { measuredHz: null }, { phase: NaN }, { gain: Infinity },
+    { count: 0 }, { count: 2 }, { vpp1: 0 }, { vpp2: 0 }])
+    assert.equal(relativeResponse(points, config, altered({ ...base[0], ...change })).matched, 0);
+  assert.equal(relativeResponse([{ ...points[0], measuredHz: 9.89 }], config,
+    altered({ ...base[0], measuredHz: 10.11 })).matched, 0);
+  const flat = [point(10), point(100), point(1000)];
+  const loop = [point(10, -5, 179), point(100, 0, -179), point(1000, -10, -150)];
+  const smooth = relativeResponse(loop, config, { ...ref, points: flat });
+  assert.deepEqual(unwrapPhase(smooth.points).map(p => p.phase), [179, 181, 210]);
+  const gap = relativeResponse(loop, config, { ...ref, points: [flat[0], point(32, 0, 0, 1), ...flat.slice(1)] });
+  assert.equal(gap.matched, 3);
+  assert.equal(gap.points[1].gapBefore, true);
+  assert.deepEqual(unwrapPhase(gap.points).map(p => p.phase), [179, -179, -150]);
+  assert.equal(markers(gap.points).levels[0].left, null);
+  assert.equal(markers(gap.points).resonance, false);
+  const ambiguous = relativeResponse([point(10, 0, 179), point(100, 0, -1)], config, { ...ref, points: flat });
+  assert.equal(ambiguous.points[1].phaseBreak, true);
+  const native = { source: "table", from: 10, to: 50e6, points: 3, vpp: 1, spacing: "log" };
+  const table = { source: "table", config: native, points: [{ hz: 50e6, code: 0, gain: .2, phase: -721 }] };
+  const high = [{ hz: 50e6, code: 0, gain: -.1, phase: 722 }];
+  const corrected = relativeResponse(high, native, table);
+  near(corrected.points[0].gain, -.3);
+  assert.equal(corrected.points[0].phase, 3);
+  assert.equal(relativeResponse(high, native, { ...table, config: null }).matched, 0);
+  assert.equal(relativeResponse(high, { ...native, points: 4 }, table).matched, 0);
+  assert.equal(relativeResponse(high, { ...native, vpp: null }, table).matched, 0);
+}
+
+for (const test of [gridTests, signalTests, decimationTests, dcTests, repeatTests, markerTests,
+  phaseTests, observedFrequencyTests, groupDelayTests, marginTests, referenceTests, relativeTests, relativeTurns]) {
   test();
   console.log(test.name, "OK");
 }

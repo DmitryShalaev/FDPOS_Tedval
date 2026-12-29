@@ -13,6 +13,9 @@
     </div>
     <div class="tabs" role="group" aria-label="Режим работы">
       <button id="scopeTab" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M2 3h20v15H2zM5 10c4-12 9 12 14 0M9 21h6"/></svg>Осциллограф</button>
+      <button id="meterTab" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM6 13a6.1 6.1 0 0 1 12 0M12 14l3-5M9 17h6"/></svg>Вольтметр</button>
+      <button id="pulseTab" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M1 17h4V6h6v11h5V6h6M5 3h6M11 21h5"/></svg>ШИМ</button>
+      <button id="eventTab" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 4v16M21 4v16M7 17V7h3v10h4V7h3v10"/></svg>FPGA</button>
       <button id="bodeTab" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 3v18h18M6 17c6 0 4-11 9-11s2 6 7 6M6 8h4m3 5 2 2m3 2h3"/></svg>Боде</button>
     </div>
     <span id="link" role="status">USB отключён</span>
@@ -87,9 +90,135 @@
             <option value="auto">USB авто</option><option value="bulk">Bulk</option><option value="ep0">EP0</option>
           </select>
         </div>
-        <p>На приборе выберите «Система → Подкл. USB → Screen Mirroring and Control».</p>
+        <p>На приборе выберите «Система → Подкл. USB → Трансляция и управление».</p>
         <button id="tryBode">Демо Боде <span>→</span></button>
       </div>
+    </aside>
+  </main>
+  <main id="meterPanel" hidden>
+    <section class="meterView">
+      <div class="toolbar">
+        <button id="meterToggle" class="primary">Открыть вольтметр</button>
+        <button id="meterPause" aria-pressed="false">Пауза записи</button>
+        <button id="meterClear">Очистить</button>
+        <button id="meterCsv" title="Сохранить показания обоих каналов в CSV"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>CSV</button>
+      </div>
+      <div id="meterReadings">
+        <section id="meter1" class="ch1" aria-label="Канал 1"></section>
+        <section id="meter2" class="ch2" aria-label="Канал 2"></section>
+      </div>
+      <div id="meterBar">
+        <label>График<select id="meterMetric">
+          <option value="dc">DC</option><option value="ac">AC RMS</option><option value="rms">AC+DC RMS</option>
+          <option value="vpp">Vpp</option><option value="hz">Частота</option><option value="delta">DC CH1−CH2</option>
+        </select></label>
+        <label>Интервал<select id="meterWindow">
+          <option value="30">30 с</option><option value="120">2 мин</option>
+          <option value="600">10 мин</option><option value="0">Весь журнал</option>
+        </select></label>
+        <span id="meterLegend"></span>
+      </div>
+      <div id="meterChart">
+        <canvas id="meterPlot" aria-label="Показания по времени записи"></canvas>
+        <span id="meterMarker" hidden aria-hidden="true"></span>
+        <span id="meterEmpty"></span>
+      </div>
+      <div id="meterCursor" aria-live="off"></div>
+    </section>
+    <aside id="meterSettings">
+      <div class="sidehead"><b>Запись показаний</b></div>
+      <strong id="meterStatus" role="status"></strong>
+      <div class="row"><span>Режим</span><span id="meterFlags"></span></div>
+      <div class="row"><span>Точек</span><span id="meterCount"></span></div>
+      <div class="row"><span>Время</span><span id="meterDuration"></span></div>
+      <div class="row"><span>DC CH1−CH2</span><span id="meterDelta"></span></div>
+      <div class="row"><span>AC RMS CH2/CH1</span><span id="meterRatio"></span></div>
+      <div class="sidehead"><b id="meterStatsTitle">Статистика</b><span id="meterStatsMetric"></span></div>
+      <table id="meterStats" aria-labelledby="meterStatsTitle meterStatsMetric"
+             title="Последний непрерывный участок в выбранном интервале графика">
+        <thead><tr><th scope="col">В</th><th scope="col">CH1</th><th scope="col">CH2</th></tr></thead>
+        <tbody>
+          <tr data-stat="mean"><th scope="row">Среднее</th><td></td><td></td></tr>
+          <tr data-stat="min"><th scope="row">Мин.</th><td></td><td></td></tr>
+          <tr data-stat="max"><th scope="row">Макс.</th><td></td><td></td></tr>
+          <tr data-stat="sigma"><th scope="row" title="Среднеквадратическое отклонение по совокупности">СКО σ</th><td></td><td></td></tr>
+          <tr data-stat="count"><th scope="row">Групп</th><td></td><td></td></tr>
+        </tbody>
+      </table>
+      <div class="sidehead"><b>Прибор</b></div>
+      <div class="row"><span>Аккумулятор</span><span id="meterBattery"></span></div>
+      <div class="row"><span>Выход GEN</span><span id="meterGen"></span></div>
+      <div class="usbHint"><p id="meterHint"></p></div>
+    </aside>
+  </main>
+  <main id="pulsePanel" hidden>
+    <section class="pulseView">
+      <div class="toolbar">
+        <strong id="pulseOrigin">ШИМ</strong>
+        <button id="pulseRun" class="primary">Измерить</button>
+        <button id="pulseStop" hidden>Остановить</button>
+        <button id="pulseSwitch" hidden>К серии</button>
+        <button id="pulseExport">Измерения CSV</button>
+        <button id="pulseWave">Сигнал CSV</button>
+      </div>
+      <div id="pulseReadings">
+        <section class="ch1"><h2>CH1</h2><div id="pulseCh1"></div></section>
+        <section class="ch2"><h2>CH2</h2><div id="pulseCh2"></div></section>
+      </div>
+      <div id="pulseDelta">
+        <span>Задержка CH2 <b id="pulseDelay">—</b></span>
+        <span><span id="pulseBasis">Фаза по фронтам</span> <b id="pulsePhase">—</b></span>
+        <span id="pulseRate"></span>
+      </div>
+      <div id="pulseChart">
+        <canvas id="pulsePlot" aria-label="Два синхронных сигнала ШИМ, время от начала захвата"></canvas>
+        <div id="pulseEmpty">Укажите частоту входного сигнала и нажмите «Измерить»</div>
+      </div>
+      <div id="pulseCursor">
+        <span id="pulseTime">Время от начала записи</span>
+        <span class="ch1" id="pulseY1">CH1</span>
+        <span class="ch2" id="pulseY2">CH2</span>
+        <span id="pulseIndex"></span>
+      </div>
+    </section>
+    <aside id="pulseSettings">
+      <div id="pulseBank" hidden>
+        <div class="sidehead"><b>Запись из памяти</b></div>
+        <strong id="pulseSegment"></strong>
+        <span id="pulseDetail"></span>
+      </div>
+      <div id="pulseInput">
+        <div class="sidehead"><b>Внешний сигнал</b></div>
+        <div class="row"><label for="pulseHz">Частота</label>
+          <input id="pulseHz" inputmode="decimal" value="1">
+          <select id="pulseUnit" aria-label="Единица частоты ШИМ">
+            <option value="Hz">Гц</option><option value="kHz" selected>кГц</option><option value="MHz">МГц</option>
+          </select>
+        </div>
+        <label>Число записей<select id="pulseCount"><option>1</option><option selected>4</option><option>8</option><option>16</option><option>32</option></select></label>
+      </div>
+      <div class="sidehead"><b>Просмотр</b></div>
+      <label>Опора<select id="pulseEdge">
+        <option value="auto">Авто</option><option value="rising">Фронт ↑</option><option value="falling">Спад ↓</option>
+      </select></label>
+      <label>Запись<select id="pulseRecord" disabled><option>—</option></select></label>
+      <label>Интервал<select id="pulseSpan">
+        <option value="0">Вся запись</option><option value="4" selected>4 периода</option>
+        <option value="2">2 периода</option><option value="1">1 период</option>
+      </select></label>
+      <div class="sidehead"><b>Разброс в записи</b></div>
+      <div id="pulseSpread">
+        <div class="row"><span>Макс. отклонение</span><b class="ch1">CH1</b><b class="ch2">CH2</b></div>
+        <div class="row"><span>Период</span><span id="pulsePeriod1">—</span><span id="pulsePeriod2">—</span></div>
+        <div class="row"><span>Ширина T+</span><span id="pulseWidth1">—</span><span id="pulseWidth2">—</span></div>
+      </div>
+      <p id="pulseQuality" role="status"></p>
+      <details id="pulseThresholds" hidden>
+        <summary>Ширина при разных порогах</summary>
+        <div id="pulseThresholdRows"></div>
+        <p id="pulseThresholdNote"></p>
+      </details>
+      <div class="usbHint"><p id="pulseHint">Запуск по кнопке. Настройки GEN сохраняются. Оба канала должны быть подключены к исследуемой схеме.</p></div>
     </aside>
   </main>
   <main id="bodePanel" hidden>
@@ -107,6 +236,8 @@
         <button data-mode="split" aria-pressed="false">Раздельно</button>
         <button data-mode="gain" aria-pressed="false">АЧХ</button>
         <button data-mode="phase" aria-pressed="false">ФЧХ</button>
+        <button data-mode="delay" aria-pressed="false" title="Групповая задержка">Задержка</button>
+        <button data-mode="relative" id="relative" aria-pressed="false" aria-label="Относительно эталона" title="Относительно эталона · только совпадающие частоты" disabled>H / H₀</button>
         <button data-mode="volts" aria-pressed="false">Размах</button>
         <button data-mode="wave" aria-pressed="false">Сигнал</button>
         <button id="reset" title="Сбросить масштаб">Авто</button>
@@ -194,7 +325,381 @@
       </div>
     </aside>
   </main>
-  <footer><span id="notice" role="status"></span><span>DPOS350P Studio 1.2.3 · Plus T8c</span></footer>
+  <main id="eventPanel" hidden>
+    <section class="eventView" aria-label="Записи сегментов FPGA">
+      <div id="eventInputs">
+        <div class="eventGroup" role="group" aria-label="Считывание с прибора">
+          <b>USB</b>
+          <button id="eventRead" disabled title="Сводка и фрагменты по 256 отсчётов">Считать кадр</button>
+          <button id="eventFull" disabled title="Все отсчёты последнего кадра из памяти T10">Полный кадр</button>
+          <button id="eventStream" aria-pressed="false" disabled>Авточтение</button>
+        </div>
+        <div class="eventGroup" role="group" aria-label="Работа без прибора">
+          <b>Запись</b>
+          <button id="eventOpen" title="Открыть кадр FSE или осциллограмму FNIRSI с карты">Открыть FSE / WAV</button>
+          <input id="eventFile" type="file" accept=".fse,.wav" hidden>
+          <button id="eventDemo">Демо</button>
+        </div>
+      </div>
+      <div id="eventSource"><b id="eventOrigin"></b><span id="eventId"></span><span id="eventRate"></span><span id="eventWindow"></span></div>
+      <div id="eventAnalysis">
+        <div class="eventGroup" role="group" aria-label="Анализ полного кадра">
+          <b>Анализ</b>
+          <button id="eventDepth" disabled title="Нажмите «Полный кадр» для разбора всех отсчётов">Интервалы</button>
+          <button id="eventSteps" disabled title="Фронты, выбросы и установление по полному кадру">Фронты</button>
+          <button id="eventPwm" disabled title="Анализ ШИМ по выбранному сегменту">ШИМ</button>
+          <button id="eventMask" disabled title="Сравнить импульсы полного кадра с образцом">Маска</button>
+        </div>
+        <div class="eventGroup" role="group" aria-label="Декодирование и диагностика">
+          <b>Диагностика</b>
+          <button id="eventLogic" title="UART, I²C и SPI из полного кадра или примеров">Шины</button>
+          <button id="eventLanes" title="Чередование отсчётов, АЦП и счётчики захвата">Линии АЦП</button>
+        </div>
+      </div>
+      <div id="bankBar" role="group" aria-label="Сегменты в порядке захвата"></div>
+      <div id="bankKey">
+        <span data-state="kept">Принят</span><span data-state="missed">Без триггера</span>
+        <span data-state="rejected">Отклонён</span><span data-state="hit">Ниже порога</span>
+        <span data-state="clip">Перегрузка</span>
+        <button id="eventAlign" aria-pressed="false" disabled title="Совместить сегменты кадра по первому переходу кратчайшего импульса той же полярности">Совместить</button>
+      </div>
+      <div id="eventGraph">
+        <canvas id="eventPlot" aria-label="Фрагмент двух каналов до интерполяции" tabindex="0"></canvas>
+        <p id="eventEmpty"></p>
+      </div>
+      <div id="eventBottom">
+        <div id="eventCursor"><span id="eventTime"></span><span id="eventV1"></span><span id="eventV2"></span><span id="eventPosition"></span></div>
+        <div class="eventGroup" id="eventExport" role="group" aria-label="Экспорт кадра и сигналов">
+          <b>Экспорт</b>
+          <button id="eventSave" disabled title="Запись кадра с показаниями модуля">Кадр FSE</button>
+          <button id="bankCsv" disabled>Сегменты CSV</button>
+          <button id="traceCsv" disabled>Сигнал CSV</button>
+        </div>
+      </div>
+    </section>
+    <aside id="eventInfo">
+      <section>
+        <div class="sidehead"><b id="eventChannel">Сегменты FPGA</b><span id="eventCount"></span></div>
+        <dl id="bankStats"></dl>
+        <button id="eventSaved" aria-pressed="false" disabled></button>
+      </section>
+      <section>
+        <div class="sidehead"><b id="eventSelection">Фрагмент</b><span id="eventDirection"></span></div>
+        <dl id="bankDetails"></dl>
+        <p id="eventQuality"></p>
+      </section>
+      <section>
+        <div class="sidehead"><b id="modName">SCOPE.MOD</b><button id="modEdit">Редактор</button></div>
+        <dl id="modResults"></dl>
+        <p id="modInfo"></p>
+      </section>
+    </aside>
+  </main>
+  <dialog id="stepDialog" aria-labelledby="stepTitle">
+    <div class="row title">
+      <b id="stepTitle">Фронты и выбросы</b><span id="stepOrigin"></span>
+      <button id="stepClose" aria-label="Закрыть измерения фронтов">✕</button>
+    </div>
+    <div class="stepBar">
+      <select id="stepSource" aria-label="Источник сигнала">
+        <option value="data">Текущий кадр</option><option value="demo">Пример ARM</option>
+      </select>
+      <select id="stepCh" aria-label="Вход"><option value="0">CH1</option><option value="1">CH2</option></select>
+      <label>На графике <select id="stepDirection">
+        <option value="rise" aria-label="Подъём">↑</option><option value="fall" aria-label="Спад">↓</option>
+      </select></label>
+      <select id="stepSet" aria-label="Отбор сегментов"></select>
+      <label>Пороги <select id="stepPercent">
+        <option value="10">10–90 %</option><option value="20">20–80 %</option>
+      </select></label>
+      <label>Допуск <select id="stepTolerance">
+        <option value="1">±1 %</option><option value="2" selected>±2 %</option>
+        <option value="5">±5 %</option><option value="10">±10 %</option>
+      </select></label>
+      <label>Окно <select id="stepWindow">
+        <option value="3">3T</option><option value="5" selected>5T</option><option value="10">10T</option>
+      </select></label>
+      <button id="stepCsv" disabled title="Фронты выбранного направления с длительностью парного перехода">Фронты CSV</button>
+    </div>
+    <div class="stepBar stepSettings">
+      <label>Уровни <select id="stepLevels">
+        <option value="auto">Полки</option><option value="minmax">Min-Max</option><option value="manual">Вручную</option>
+      </select></label>
+      <div id="stepFields" hidden>
+        <label>Низ, В <input id="stepLow" inputmode="decimal" autocomplete="off"></label>
+        <label>Верх, В <input id="stepHigh" inputmode="decimal" autocomplete="off"></label>
+      </div>
+      <span id="stepAuto"></span>
+      <span id="stepInfo"></span>
+    </div>
+    <div class="stepBar stepNav">
+      <button id="stepPrev" aria-label="Предыдущий фронт">‹</button>
+      <span id="stepLabel" aria-live="polite"></span>
+      <button id="stepNext" aria-label="Следующий фронт">›</button>
+      <button id="stepPeak" title="Перейти к наибольшему выбросу">Макс. выброс</button>
+      <button id="stepProblem" title="Перейти к следующему фронту с неполным набором измерений">Проверить</button>
+      <button id="stepZoom">Весь сегмент</button>
+    </div>
+    <p id="stepWarning" role="status"></p>
+    <div id="stepGraph">
+      <canvas id="stepPlot" tabindex="0" aria-label="Сигнал. По горизонтали время от 50 % выбранного фронта. Стрелки влево и вправо двигают курсор, вверх и вниз меняют фронт."></canvas>
+      <span id="stepCross" aria-hidden="true" hidden></span>
+    </div>
+    <div id="stepReadout"><span id="stepCursor"></span><span id="stepKey"></span></div>
+    <table id="stepStats" aria-label="Измерения фронтов">
+      <thead><tr>
+        <th>Измерение</th><th>Сейчас</th><th>Среднее</th><th>Мин. ↗</th><th>Макс. ↗</th><th>СКО</th><th>Учтено</th>
+      </tr></thead>
+      <tbody id="stepBody"></tbody>
+    </table>
+    <button id="stepDetails" aria-controls="stepStats" aria-expanded="false">Показать статистику</button>
+    <p id="stepNote"></p>
+  </dialog>
+  <dialog id="logicDialog" aria-labelledby="logicTitle">
+    <div class="row title">
+      <b id="logicTitle">Шины</b><span id="logicOrigin"></span>
+      <button id="logicClose" aria-label="Закрыть декодер">✕</button>
+    </div>
+    <div class="logicBar">
+      <select id="logicSource" aria-label="Источник записи">
+        <option value="data">Текущий кадр</option><option value="demo">Демо ARM</option>
+      </select>
+      <select id="logicProtocol" aria-label="Протокол">
+        <option value="uart">UART</option><option value="i2c">I²C</option><option value="spi">SPI</option>
+      </select>
+      <label>Данные <select id="logicData"><option value="0">CH1</option><option value="1">CH2</option></select></label>
+      <select id="logicSegment" aria-label="Выбор сегмента для декодирования"></select>
+      <button id="logicLevels" aria-expanded="false" aria-controls="logicInputs">Пороги</button>
+      <button id="logicFile">Демо FSE</button>
+      <button id="logicCsv" disabled>События CSV</button>
+    </div>
+    <div id="logicUart" class="logicBar settingsLine">
+      <label>Бод <input id="logicBaud" inputmode="decimal" value="115200" list="logicSpeeds"></label>
+      <datalist id="logicSpeeds"><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option><option>230400</option><option>460800</option><option>921600</option><option>1000000</option></datalist>
+      <label>Бит <select id="logicUartBits"><option>5</option><option>6</option><option>7</option><option selected>8</option><option>9</option></select></label>
+      <label>Чётность <select id="logicParity"><option value="none">Нет</option><option value="even">Чёт</option><option value="odd">Нечёт</option><option value="mark">Всегда 1</option><option value="space">Всегда 0</option></select></label>
+      <label>Стоп <select id="logicStop"><option>1</option><option>2</option></select></label>
+      <label><input id="logicInvert" type="checkbox">Инверсия</label>
+    </div>
+    <div id="logicSpi" class="logicBar settingsLine" hidden>
+      <label>Режим <select id="logicMode" aria-label="Режим SPI и полярность CPOL, фаза CPHA">
+        <option value="0">0 · 00</option><option value="1">1 · 01</option>
+        <option value="2">2 · 10</option><option value="3">3 · 11</option>
+      </select></label>
+      <label>Бит <input id="logicSpiBits" inputmode="numeric" value="8"></label>
+      <label>Первый <select id="logicOrder"><option>MSB</option><option>LSB</option></select></label>
+      <label title="Пропустить столько тактов в начале каждого сегмента">Сдвиг <input id="logicSkip" inputmode="numeric" value="0"></label>
+      <label title="С этого времени покоя тактовой линии начать новое слово. 0 отключает разбиение">Пауза, мкс <input id="logicGap" inputmode="decimal" value="0"></label>
+    </div>
+    <div class="logicBar settingsLine" id="logicInputs" hidden>
+      <label>CH1, В <input id="logicLevel1" placeholder="Авто"></label>
+      <label>CH2, В <input id="logicLevel2" placeholder="Авто"></label>
+      <label title="Подтверждать переход на указанном расстоянии от порога">Гистерезис ±мВ <input id="logicBand" inputmode="decimal" placeholder="Авто"></label>
+      <button id="logicReset">Авто</button>
+    </div>
+    <p id="logicHint"></p>
+    <p id="logicError" role="alert" hidden></p>
+    <div id="logicOutput" hidden>
+      <div id="logicStats"></div>
+      <canvas id="logicPlot" tabindex="0" aria-label="Сигнал и точки решения по битам. По горизонтали курсор, по вертикали выбор события"></canvas>
+      <div id="logicCursor">
+        <span id="logicTime"></span><span id="logicV1"></span><span id="logicV2"></span><span id="logicPoint"></span>
+      </div>
+      <div class="logicBar" id="logicNav">
+        <select id="logicFilter" aria-label="Отбор событий">
+          <option value="all">Все события</option><option value="codes">Коды</option>
+          <option value="issues">С замечаниями</option><option value="address">Адреса</option><option value="nack">NACK</option>
+        </select>
+        <input id="logicFind" aria-label="Фильтр по коду или адресу в HEX" placeholder="HEX" maxlength="10" spellcheck="false">
+        <span id="logicCount" aria-live="polite"></span>
+        <button id="logicBack" aria-label="Предыдущая страница">«</button>
+        <button id="logicPrev" aria-label="Предыдущее событие">‹</button>
+        <button id="logicNext" aria-label="Следующее событие">›</button>
+        <button id="logicForward" aria-label="Следующая страница">»</button>
+        <button id="logicZoom" aria-pressed="true">Увеличить</button>
+      </div>
+      <div id="logicLabel"></div>
+      <div class="logicRow logicHead"><span>Сегм.</span><span>Время</span><span>Событие</span><span>Код</span><span>Биты на линии</span><span>Состояние</span></div>
+      <div id="logicRows" role="group" aria-label="Выберите событие для просмотра на графике"></div>
+    </div>
+  </dialog>
+  <dialog id="maskDialog" aria-labelledby="maskTitle">
+    <div class="row title">
+      <b id="maskTitle">Проверка по маске</b><span id="maskOrigin"></span>
+      <button id="maskClose" aria-label="Закрыть проверку по маске">✕</button>
+    </div>
+    <div class="maskControls">
+      <label>Опора <select id="maskSync"><option value="0">CH1</option><option value="1">CH2</option></select></label>
+      <select id="maskSign" aria-label="Полярность импульсов"><option value="1">Положительные</option><option value="0">Отрицательные</option></select>
+      <label>Проверять <select id="maskChannels"><option value="3">CH1 и CH2</option><option value="1">CH1</option><option value="2">CH2</option></select></label>
+      <button id="maskOpen">Эталон из FSE2</button><input id="maskFile" type="file" accept=".fse" hidden>
+      <button id="maskLocal">Из кадра</button>
+    </div>
+    <div class="maskControls maskReference">
+      <label>Эталон <select id="maskSegment" aria-label="Эталонный сегмент"></select></label>
+      <label>Импульс <input id="maskPulse" type="number" min="1" step="1" aria-label="Номер эталонного импульса"><span id="maskCount"></span></label>
+      <button id="maskAuto" title="Ближайшая к медиане длительность">Подобрать</button>
+      <span id="maskReference"></span>
+    </div>
+    <div class="maskControls">
+      <label>± мВ <input id="maskVoltage" type="text" inputmode="decimal" aria-label="Допуск напряжения в мВ"></label>
+      <label>± нс <input id="maskTime" type="text" inputmode="decimal" aria-label="Допуск времени в нс"></label>
+      <label>До, нс <input id="maskBefore" type="text" inputmode="decimal" title="До начала эталонного импульса"></label>
+      <label>После, нс <input id="maskTail" type="text" inputmode="decimal" title="После конца эталонного импульса"></label>
+      <button id="maskCsv">Маска CSV</button>
+    </div>
+    <p id="maskError" role="status" hidden></p>
+    <div id="maskResult">
+      <dl id="maskStats"></dl>
+      <div class="maskControls maskNavigation">
+        <select id="maskFilter" aria-label="Показывать импульсы">
+          <option value="fail">Вне допуска</option><option value="pass">В допуске</option>
+          <option value="unknown">Без оценки</option><option value="all">Все импульсы</option>
+        </select>
+        <button id="maskPrev" aria-label="Предыдущий импульс">‹</button>
+        <button id="maskNext" aria-label="Следующий импульс">›</button>
+        <button id="maskPeak">Макс.</button>
+        <span id="maskPick"></span>
+      </div>
+      <canvas id="maskPlot" tabindex="0" aria-label="Допуск, эталон и исходные отсчёты. Стрелки перемещают курсор"></canvas>
+      <p id="maskCursor" aria-live="polite"></p>
+      <p id="maskInfo"></p>
+    </div>
+    <p id="maskNote">Оба канала совмещены по пересечению 50 % на опорном входе. Зелёная полоса показывает допуск, пунктир — эталон, красные точки — выходы за границы. Проверьте выбранный образец. Импульс из этого же кадра исключён из сравнения с самим собой.</p>
+  </dialog>
+  <dialog id="laneDialog" aria-labelledby="laneTitle">
+    <div class="row title">
+      <b id="laneTitle">Линии АЦП</b><span id="laneOrigin"></span>
+      <button id="laneClose" aria-label="Закрыть диагностику АЦП">✕</button>
+    </div>
+    <div class="laneControls">
+      <select id="laneSource" aria-label="Источник синуса">
+        <option value="current">Текущий кадр</option>
+        <option value="sine">Синус · пример ARM</option>
+      </select>
+      <select id="laneSegment" aria-label="Сегмент синуса"></select>
+      <select id="laneInput" aria-label="Канал синуса"></select>
+      <label>Частота, Гц <input id="laneFreq" type="text" inputmode="decimal" placeholder="Авто"></label>
+      <button id="laneAuto">Авто</button>
+      <button id="laneCsv">Линии CSV</button>
+      <button id="laneSave" hidden>Пример FSE2</button>
+    </div>
+    <p id="laneError" role="status"></p>
+    <div id="laneResult" hidden>
+      <dl id="laneStats"></dl>
+      <label id="laneMore"><input id="laneDetails" type="checkbox"> Показать фазу, остаток и σ</label>
+      <table aria-label="Расхождения по программным номерам линий">
+        <thead><tr>
+          <th scope="col">Линия</th>
+          <th scope="col">Смещение, мВ</th><th scope="col">Усиление, %</th>
+          <th scope="col">Сдвиг, пс</th><th scope="col">Фаза, °</th>
+          <th scope="col">Остаток, мВ</th><th scope="col">σ шума, пс</th>
+        </tr></thead>
+        <tbody id="laneRows"></tbody>
+      </table>
+      <p>Отклонения от среднего по входу. Плюс означает более позднюю выборку. Масштаб полос свой для каждого столбца.</p>
+      <section id="laneForecast">
+        <b>Побочные составляющие по модели</b>
+        <ul id="laneImages"></ul>
+      </section>
+      <p>Здесь показан эквивалентный сдвиг на одной частоте. На него влияет весь входной тракт. Оценка σ учитывает только независимый белый шум при заданной частоте.</p>
+    </div>
+    <p>Нужен синус без перегрузки, минимум четыре периода. Укажите точную частоту в герцах или оставьте поле пустым. Диагностика не меняет калибровку.</p>
+    <div class="laneHealth"><button id="laneHealth" disabled>Считать CSI</button><span id="laneStatus" role="status"></span></div>
+  </dialog>
+  <dialog id="depthDialog" aria-labelledby="depthTitle">
+    <div class="row title">
+      <b id="depthTitle">Интервалы FPGA</b><span id="depthSource"></span>
+      <button id="depthClose" aria-label="Закрыть интервалы">✕</button>
+    </div>
+    <div class="depthControls">
+      <select id="depthCh" aria-label="Источник переходов"><option value="0">CH1</option><option value="1">CH2</option></select>
+      <select id="depthMetric" aria-label="Измерение интервалов"></select>
+      <select id="depthSet" aria-label="Выборка">
+        <option value="all">Весь кадр</option>
+        <option value="one">Один сегмент</option>
+        <option value="accepted">Принятые</option>
+        <option value="timeout">Без триггера</option>
+        <option value="rejected">Отклонённые</option>
+      </select>
+      <button id="depthCsv">Интервалы CSV</button>
+    </div>
+    <div id="depthSummary">
+      <div>
+        <dl id="depthStats"></dl>
+        <p id="depthInfo"></p>
+      </div>
+      <div>
+        <div id="depthBars" role="group" aria-label="Выберите столбец распределения"></div>
+        <div id="depthLabels"></div>
+        <p id="depthBin" aria-live="polite"></p>
+      </div>
+    </div>
+    <div id="depthTools">
+      <div class="depthControls" role="group" aria-label="Сегмент и анализ сигнала">
+        <select id="depthSegment" aria-label="Сегмент осциллограммы"></select>
+        <button id="depthSteps" title="Проверить фронты выбранного входа, начиная с текущего интервала">Фронты</button>
+        <button id="depthPwm" title="Открыть выбранный сегмент в анализаторе ШИМ">ШИМ</button>
+        <button id="depthLogic" title="Декодировать UART, I²C и SPI">Шины</button>
+        <button id="depthWave">Весь сигнал CSV</button>
+      </div>
+      <div class="depthControls depthNav" role="group" aria-label="Переход по интервалам">
+        <button id="depthMin">Мин.</button><button id="depthMax">Макс.</button>
+        <button id="depthPrev" aria-label="Предыдущий интервал">‹</button>
+        <button id="depthNext" aria-label="Следующий интервал">›</button>
+        <button id="depthZoom" aria-pressed="false">Увеличить</button>
+      </div>
+    </div>
+    <div id="depthLabel"></div>
+    <canvas id="depthPlot" tabindex="0" aria-label="Полная запись сегмента. Перемещайте курсор стрелками"></canvas>
+    <div id="depthCursor">
+      <span id="depthTime"></span><span id="depthV1"></span><span id="depthV2"></span><span id="depthPoint"></span>
+    </div>
+    <p id="depthNote"></p>
+  </dialog>
+  <dialog id="modDialog" aria-labelledby="modHeading">
+    <div class="row title">
+      <b id="modHeading"><span>Редактор </span>SCOPE.MOD</b>
+      <button id="modBuild" class="primary" aria-label="Скачать SCOPE.MOD">Скачать<span> SCOPE.MOD</span></button>
+      <button id="modClose" aria-label="Закрыть редактор">✕</button>
+    </div>
+    <section>
+      <div class="row"><label for="modTemplate">Пример</label>
+        <select id="modTemplate"><option value="">Выбрать</option><option value="glitch">Редкие импульсы</option>
+          <option value="gain">Усиление</option><option value="pwm">ШИМ</option><option value="stability">Стабильность DC</option>
+          <option value="ripple">Пульсации CH1</option><option value="power">Мощность · 0,1 В/А</option>
+          <option value="pair">Линейная связь</option></select>
+        <button id="modOpen">Открыть JSON</button>
+        <input id="modFile" type="file" accept=".json" hidden>
+        <button id="modSave">Сохранить JSON</button>
+      </div>
+      <textarea id="modCode" aria-label="Исходный JSON модуля" spellcheck="false" autocapitalize="off" maxlength="16384"></textarea>
+      <div id="modCheck" role="status"></div>
+      <div id="modReplay">
+        <div class="row">
+          <b id="replayTitle"></b>
+          <button id="replayCurrent" hidden>Вернуть кадр FPGA</button>
+          <button id="replayOpen">Открыть FSE2</button>
+          <input id="replayFile" type="file" accept=".fse,.fse2" hidden>
+        </div>
+        <div id="replayRows"></div>
+        <p id="replayNote" role="status"></p>
+      </div>
+      <details id="modTest"><summary>Результаты на четырёх тестовых кадрах</summary>
+        <p>Демонстрационные входы Vpp1 1 / 1 / 0 / 1 В, Vpp2 1 / 0,5 / 0 / 2 В, заполнение 50 / 44 / пропуск / 51 %. При включённом watch модель FPGA даёт 147 пар интервалов по 32 и 88 отсчётов при 475 Мвыб/с. В CH1 и trigger один высокий импульс занимает 32 / 12 / 25 / 2 отсчёта по кадрам при том же периоде. Данные не поступают с прибора.</p>
+        <pre id="modPreview"></pre>
+      </details>
+      <p>Скопируйте файл в корень диска данных прибора с Plus T10. После безопасного извлечения диска перезапустите осциллограф. Для отключения уберите файл и повторите перезапуск.</p>
+      <details><summary>Входы, формулы и ограничения</summary>
+        <p>Задайте до четырёх строк. В названии до 15 знаков, в подписи до 9, в единице до 4. Используйте печатные символы ASCII. Поле digits задаёт от 0 до 6 знаков после запятой.</p>
+        <p>Входы CH1 и CH2 различаются последней цифрой. Напряжения в вольтах дают max1, min1, dc1, rms1, peak1, vpp1. Частота hz1 в Гц. Длительности period1, high1, low1 в секундах. Заполнение duty1, negduty1 в процентах. Для последующих строк доступны out1, out2, out3.</p>
+        <p>Первый сегмент до сглаживания даёт raw_dc1, raw_rms1, raw_ac1, raw_min1, raw_max1 и те же имена с 2. Совместные величины raw_product (среднее произведение в В²), raw_cov (ковариация в В²), raw_corr (корреляция). raw_samples — число пар, raw_latched — отметка запуска. В примере мощности CH1 измеряет напряжение, CH2 принимает сигнал датчика тока 0,1 В/А с нулевым смещением.</p>
+        <p>Общие входы sample_hz, div_s, samples, segments. В Auto доступны requested, captured, accepted и window_us. При watch со значением ch1, ch2 или trigger добавляются latched, forced, rejected, pulses, min_high_ns, min_low_ns, violations, clipped. Задайте threshold_ns в наносекундах для счётчика нарушений.</p>
+        <p>Арифметика и сравнения, abs, sqrt, log10, min, max, valid, choose(условие, да, нет), mean, lowest, highest, count, delta, ema(x, коэффициент), sigma. Все аргументы вычисляются в каждом новом кадре. Данные вне диапазона дают пропуск.</p>
+      </details>
+    </section>
+  </dialog>
+  <footer><span id="notice" role="status"></span><span>DPOS350P Studio 1.6.0 · Plus T10</span></footer>
   <dialog id="sheet" aria-labelledby="heading">
     <div class="row title"><b id="heading"></b><button id="close" aria-label="Закрыть">✕</button></div>
     <section id="filePane">
@@ -215,32 +720,115 @@
       <button id="apply" class="primary">Применить</button>
     </section>
     <section id="logPane"><pre id="log"></pre><button id="saveLog">Сохранить журнал</button></section>
-    <section id="tablePane"><div id="table"></div></section>
+    <section id="tablePane">
+      <details id="rcFit">
+        <summary>RC-фильтр · частота среза и постоянная времени</summary>
+        <div class="row"><b id="rcSummary"></b><button id="rcSave">Отчёт RC · JSON</button></div>
+        <div id="rcValues"></div>
+        <canvas id="rcErrors" aria-label="Отклонения от однозвенной модели по логарифмической шкале частоты"></canvas>
+        <p id="rcNote"></p>
+      </details>
+      <div id="table"></div>
+    </section>
     <section id="marginPane">
       <p>Расчёт применим, если CH2/CH1 задаёт петлевое усиление системы с отрицательной обратной связью. Приведены все пересечения в измеренном диапазоне.</p>
       <div id="crossings"></div>
       <p>Для пересечения нужны точки по обе стороны уровня. Пропуски, касания, плато и шаги фазы от 180° исключены. Между точками используется логарифм частоты. При нескольких переходах оцените каждый отдельно.</p>
     </section>
     <section id="helpPane">
-      <h3>DPOS350P Studio 1.2.3 · Plus T8c</h3>
-      <p>Откройте файл в Edge или Chrome. На приборе выберите «Система → Подкл. USB → Screen Mirroring and Control». Вернитесь к осциллографу и закройте другие программы управления USB.</p>
+      <h3>DPOS350P Studio 1.6.0 · Plus T10</h3>
+      <p>Откройте файл в Edge или Chrome. На приборе выберите «Система → Подкл. USB → Трансляция и управление» (Screen Mirroring and Control). Вернитесь к осциллографу и закройте другие программы управления USB.</p>
       <details id="helpScope"><summary>Управление осциллографом</summary>
-      <p>В демо задайте частоту, размах Vpp и смещение DC по каждому каналу. «Авто» подбирает масштабы без сброса сигнала. Перетащите трассу по вертикали. Колесо меняет развёртку, Ctrl + колесо меняет масштаб ближайшего канала. Кнопки CH1 и CH2 скрывают и показывают трассы.</p>
+      <div class="scopeGestures">
+        <svg viewBox="0 0 380 200" role="img" aria-label="Слева за метку и справа по вертикали, сверху по времени, в середине по обеим осям">
+          <defs><pattern id="dragGrid" width="38" height="25" patternUnits="userSpaceOnUse"><path d="M38 0H0V25" fill="none" stroke="#42494f" stroke-width="1.5"/></pattern></defs>
+          <rect width="380" height="200" fill="#080a0b"/>
+          <path fill="#143a56" d="M0 0H380L355 25H0Z"/>
+          <path fill="#123d36" d="M380 0V200H342V25H355Z"/>
+          <rect width="380" height="200" fill="url(#dragGrid)"/>
+          <g stroke-width="1" stroke-dasharray="3 2">
+            <rect x="1" y="103" width="28" height="26" rx="3" stroke="#ffe555" fill="#504612"/>
+            <rect x="1" y="148" width="28" height="26" rx="3" stroke="#44eafa" fill="#073b41"/>
+          </g>
+          <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path stroke="#e0dd38" stroke-width="2" d="M0 116Q22 116 38 86T76 56T114 86T152 116T190 86T228 56T266 86T304 116T342 86T380 56"/>
+            <g stroke-width="3">
+              <path stroke="#75c5ff" d="M144 13H200M151 6L144 13L151 20M193 6L200 13L193 20"/>
+              <path stroke="#62e7bc" d="M361 77V135M354 84L361 77L368 84M354 128L361 135L368 128"/>
+              <path stroke="#f4f6fb" d="M145 154H195M152 147L145 154L152 161M188 147L195 154L188 161M170 129V179M163 136L170 129L177 136M163 172L170 179L177 172"/>
+            </g>
+          </g>
+          <path fill="#ffe555" d="M1 110H10L16 116L10 122H1Z"/>
+          <path fill="#44eafa" d="M1 155H10L16 161L10 167H1Z"/>
+          <g font-family="Arial,sans-serif" font-weight="700" font-size="10" fill="#000">
+            <text x="3" y="120">1</text><text x="3" y="165">2</text>
+          </g>
+          <path fill="none" stroke="#eee" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M22 108V124M19 111L22 108L25 111M19 121L22 124L25 121M22 153V169M19 156L22 153L25 156M19 166L22 169L25 166"/>
+        </svg>
+        <div>
+          <p><b>Слева</b> потяните за метку 1 или 2 либо рядом с ней по вертикали.</p>
+          <p><b>Сверху</b> перемещайте оба сигнала по времени.</p>
+          <p><b>Справа</b> сдвигайте выбранную осциллограмму по вертикали.</p>
+          <p><b>В центре</b> перемещайте сигнал по обеим осям.</p>
+        </div>
+      </div>
+      <p>Начиная с T10a, в прошивке и демо рядом с каждой левой стрелкой работает зона 72 × 65 точек. Берите ближайшую метку. Если они совпали, начните чуть правее стрелок, выше общей линии для CH1 или ниже для CH2. Время останется на месте.</p>
+      <p>Верхняя и правая полосы занимают по одному делению. В их общем углу действует ближайший край. Ось сохраняется до отпускания. Касание видимой метки или курсора имеет приоритет. Потяните H по горизонтали для сдвига времени или T по вертикали для изменения уровня запуска. В XY отдельной оси времени нет.</p>
+      <p>В демо задайте частоту, размах Vpp и смещение DC по каждому каналу. Метка T в демо показывает выбранный уровень без синхронизации сигнала. «Авто» подбирает масштабы, возвращает H в центр и сбрасывает T на ноль. Колесо меняет развёртку, Ctrl + колесо меняет масштаб ближайшего канала. Кнопки CH1 и CH2 скрывают и показывают трассы.</p>
       <p>При подключении по USB выберите масштаб экрана под осциллограммой. «1:1» отображает исходные 1022 × 600 точек. Включите «Сдвиг» для перемещения увеличенного изображения. Повторное нажатие возвращает прежний режим управления. «Вписать» показывает весь экран.</p>
       <p>Управляйте прибором прямо на изображении экрана. Щелчок, удержание и перетаскивание работают и в меню. «Только просмотр» блокирует ввод с ПК.</p>
       <p>На главной сетке работают горячие клавиши. Пробел переключает RUN/STOP, A включает автонастройку, 1 и 2 открывают каналы, H — развёртку, T — триггер, G — генератор, M — измерения.</p>
       <p>«Пауза» замораживает трансляцию на ПК. Для остановки развёртки на приборе нажмите RUN/STOP. Снимки сохраняются в PNG, запись экрана — в WebM. По умолчанию режим передачи выбирается автоматически. При проблемах с Bulk выберите EP0.</p>
       </details>
+      <details id="helpMeter"><summary>Вольтметр и запись показаний</summary>
+      <p>Нужна прошивка Plus T9 или новее. Вернитесь к основной сетке прибора и нажмите «Открыть вольтметр». Прибор автоматически выбирает диапазон. Для возврата к сетке и перед запуском Боде закройте вольтметр.</p>
+      <p>Оставьте вкладку открытой. Studio запоминает до 10 000 последних полученных показаний и сохраняет их в CSV. При работе с USB время отсчитывает ПК с момента приёма первой записи. В CSV сохраняется также исходный счётчик прибора. При медленном опросе часть кадров может быть пропущена. Пауза останавливает запись на ПК. HOLD на приборе замораживает показания. На графике разрывы разделяют участки с разными режимами.</p>
+      <p>Статистика относится к выбранной величине на последнем непрерывном участке видимого графика. В строке «Групп» показано число завершённых измерений. СКО вычисляется по всем группам с делением на их число. Включите «Паузу записи», чтобы изучить участок. После возобновления записи расчёт начнётся заново.</p>
+      <p>В режиме REL напряжение DC и его пределы показаны относительно сохранённого уровня. В CSV также записываются исходное напряжение и уровень отсчёта. Разность и отношение вычисляются по одной паре кадров.</p>
+      </details>
+      <details id="helpPulse"><summary>ШИМ и задержка между входами</summary>
+      <p>Откройте «Ширина при разных порогах», чтобы измерить те же импульсы при 40, 50 и 60 % перепада. На графике появится полоса между крайними порогами. В таблице приведены напряжение порога, средняя ширина T+ и заполнение. Разность ширин показывает чувствительность к выбору порога. Результат основан на линейной интерполяции между точками. На быстрых переходах он зависит от шага дискретизации. Основные показания и CSV используют 50 %.</p>
+      <p>Для готового сегмента в «Сегменты FPGA» откройте FSE2 или считайте «Полный кадр». Выберите сегмент и нажмите «ШИМ». Из окна «Запись с карты» так же можно открыть завершённый WAV без растяжения сетки. Расчёт использует исходные точки записи и её частоту. Для одного активного входа измеряются параметры его импульсов, для задержки и фазы нужны оба канала.</p>
+      <p>«К серии» возвращает предыдущую запись и настройки просмотра. «К сегменту» снова открывает переданные данные. Переключение источника не запускает захват. Следующая передача из «Сегментов FPGA» заменяет копию выбранного сегмента, обычная серия хранится отдельно.</p>
+      <p>Подключите внешний сигнал к обоим входам, проверьте коэффициенты щупов и вернитесь к сетке. Задайте ожидаемую частоту от 10 Гц до 30 МГц для выбора развёртки. Нажмите «Измерить». Studio временно выбирает диапазоны захвата и оставляет GEN в прежнем состоянии.</p>
+      <p>Частота и заполнение определяются на полных периодах по пересечению середины между уровнями. Если короткий участок занимает меньше четырёх отсчётов, результат приближённый. При разной частоте каналов или неустойчивой фазе задержка не выводится.</p>
+      <p>«Опора» пересчитывает всю серию без нового захвата. «Авто» начинает с нарастающих фронтов и проверяет спады при нестабильном периоде. Для задержки нужны одноимённые переходы. T+ всегда означает время высокого уровня. У сигналов с разным заполнением фаза по спадам может отличаться от фазы по нарастающим фронтам.</p>
+      <p>Запаздывающему на четверть периода CH2 соответствуют положительная задержка и фаза −90°. «Измерения CSV» сохраняет результаты всей серии. «Сигнал CSV» сохраняет отсчёты выбранной пары. Без USB можно проверить интерфейс на демонстрационных импульсах.</p>
+      </details>
+      <details id="helpEvents"><summary>Сегменты FPGA и модули</summary>
+      <h3>Захват и источник записи</h3>
+      <p>На Plus T10 откройте «ACQ → Сегменты FPGA», выберите вход или TRI для слежения за источником триггера. Задайте порог кнопками − и +. Используйте Auto на основной сетке от 5 нс/дел до 1 мс/дел. «Стоп по событию» остановит захват при первом найденном нарушении в обработанном кадре. «Очистить» начинает новую статистику.</p>
+      <p>«Считать кадр» получает последний законченный набор. Авточтение может пропускать кадры. Выбор сегмента приостанавливает опрос на ПК. Серый сегмент получен по тайм-ауту, жёлтый отмечен FPGA и отклонён программной проверкой. При перегрузке выбранного канала поиск длительностей в сегменте пропускается.</p>
+      <p>«Считать кадр» передаёт фрагменты по 256 отсчётов. Для анализа всего сигнала нажмите «Полный кадр». Откроется окно «Интервалы FPGA». Выберите сегмент и канал или вернитесь к общей сетке. Имя файла, источник USB или отметка «Демо» видны над графиком.</p>
+      <p>«Открыть FSE / WAV» принимает и родные файлы осциллографа из папки Waveform. В окне «Запись с карты» можно выбрать канал, сегмент, измерение и выгрузить CSV. После закрытия окна предыдущий кадр остаётся в Studio. WAV содержит данные экранной сетки после обработки. При растяжении сигнала шаг сетки меньше шага АЦП. В старых WAV записан только первый сегмент, статус триггера банков отсутствует.</p>
+      <h3>Просмотр и анализ</h3>
+      <p>«Интервалы» измеряют время между нарастанием и спадом или между спадом и нарастанием на уровне 50 % размаха. Обе границы должны находиться в одном сегменте. Номер позиции в кольцевой памяти не даёт времени между сегментами. Стрелки на графике двигают курсор по отсчётам.</p>
+      <p>Кнопка «Минимум» показывает сохранённое событие с момента последнего сброса или смены настроек. При заданном пороге сохраняются только более короткие интервалы.</p>
+      <p>«Совместить» накладывает фрагменты текущего кадра с одинаковой полярностью кратчайшего импульса и без перегрузки. Время отсчитывается от его первого пересечения 50 % на выбранном входе. Смещение у двух каналов общее. Курсор работает с яркой кривой выбранного сегмента. «Группа CSV» сохраняет исходные пары с относительным временем. Расстояния между захватами неизвестны.</p>
+      <p>«Фронты» показывают время подъёма и спада между заданными порогами. Нужен «Полный кадр» или файл FSE2. Для WAV откройте «Фронты» из окна «Запись с карты». Выберите строку «Подъём» или «Спад» для просмотра соответствующего перехода. Минимум и максимум в таблице открывают соответствующий фронт.</p>
+      <p>Для импульсов выберите «Полки» или задайте известные напряжения вручную. В примере ARM нажмите «Макс. выброс» и сравните окна установления 5T и 10T. Для синуса и треугольника выберите Min-Max. Этот режим измеряет время и скорость по размаху каждого сегмента. Выбросы и установление требуют полок.</p>
+      <p>«ШИМ» открывает оба входа выбранного сегмента без повторного чтения. В окне ШИМ можно сменить опорный вход и вернуться к прежней серии. «Маска» проверяет форму и длительность импульсов полного кадра относительно выбранного образца.</p>
+      <h3>Диагностика</h3>
+      <p>«Шины» открывает UART, I²C и SPI по полным сегментам или по примерам ARM. Источник указан сверху. Для тактовой шины выберите канал данных, второй будет тактовым. Проверьте пороги и скорость. При постоянном уровне введите порог вручную. Столбец «Биты на линии» показывает порядок передачи, знак вопроса — неопределённое значение. В UART туда входят старт, биты чётности при наличии и стоп. У I²C девятый бит соответствует ACK или NACK. Без CS в SPI начало слова зависит от настроек. Сдвиг задаёт пропуск тактов в начале сегмента, пауза сбрасывает неполное слово после указанного времени покоя тактовой линии. Ноль отключает сброс. Поле HEX отбирает код или адрес. Выгрузка CSV следует фильтру.</p>
+      <p>«Линии АЦП» сравнивает постоянное смещение, усиление и фазу синуса по чередующимся отсчётам полного кадра. Для двух активных входов сравниваются четыре линии каждого канала, для одного входа восемь. При совпадении фаз измените частоту синуса. Прогноз побочных составляющих вычислен из модели. «Считать CSI» запрашивает счётчики потерь текущего прибора независимо от открытого файла.</p>
+      <h3>Экспорт и модули</h3>
+      <p>«Сегменты CSV» сохраняет сводку по сегментам, «Сигнал CSV» сохраняет точки выбранного фрагмента. Для повторного анализа сохраните «Кадр FSE». Кадр и показания SCOPE.MOD читаются отдельно, их номера могут различаться. Вкладка FPGA запрашивает данные в режиме чтения.</p>
+      <p>Для нового модуля откройте «Редактор», выберите пример, измените формулы и скачайте SCOPE.MOD. На диске данных прибора должен быть один файл с таким именем в корне. Загрузка происходит при включении. Статус смотрите в меню «Система» прибора. Видимость показаний и сброс доступны в меню «Измерения».</p>
+      </details>
       <details id="helpBode"><summary>Анализатор Боде</summary>
       <p>Перед проходом вернитесь к сетке осциллографа и закройте меню и вольтметр. Переключение на вкладку «Боде» освобождает экран, сохраняя USB-подключение. Для возврата дождитесь окончания или остановите проход.</p>
       <p>Подайте GEN на вход цепи и CH1, выход цепи подключите к CH2. Проверьте множители щупов, размах и обе вершины синуса. «DC GEN» задаёт постоянную составляющую выхода на T8. На T7 доступно только 0 В. При ненулевом смещении T8c подстраивает порог триггера по середине сигнала CH1. Для остановки коснитесь прибора или нажмите Esc.</p>
-      <p><b>После завершения или остановки прохода с GEN проверьте выход на приборе.</b> Прошивка T8c программно задаёт 0 В. Выход остаётся электрически подключённым. На T8 и T8a генерация может продолжаться. Все ревизии T8 отображаются в Studio как USB T8. Точную ревизию смотрите в меню «Система» прибора.</p>
+      <p><b>После завершения или остановки прохода с GEN проверьте выход на приборе.</b> Начиная с T8c прошивка программно задаёт 0 В. Выход остаётся электрически подключённым. На T8 и T8a генерация может продолжаться. Протокол USB T8 совместим с T9. Точную ревизию смотрите в меню «Система» прибора.</p>
+      <p>Групповая задержка вычисляется по изменению развёрнутой фазы между соседними точками. Пропуски и края интервала остаются пустыми. Чем меньше шаг по частоте, тем сильнее шум фазы влияет на задержку.</p>
+      <p>«H / H₀» показывает АЧХ и ФЧХ относительно эталона. Измерьте оба щупа на одном источнике и выберите «Эталон → Текущий в эталон». Подключите цепь, повторите проход с теми же настройками и нажмите «H / H₀». Сохраните шкалы и делители щупов. В расчёт входят только пары на одинаковых заданных частотах. Для развёрнутой фазы программа сначала отслеживает обороты каждой кривой, затем вычитает фазу эталона. Точки, CSV и статус сравнения остаются исходными. Для таблиц прибора сохраняйте эталон в текущем сеансе.</p>
       <p>«Измерить входы» использует внешний синус на частоте «Начало» и оставляет GEN без изменений. «С прибора» загружает последний законченный проход встроенного анализатора.</p>
       <p>Частоты от 10 Гц до 30 МГц, 2–501 точка, 0,010–5 В от пика до пика. Автоусреднение берёт 4–32 записи. Уточнение добавляет точки между соседними измерениями с перепадом более 0,75 дБ или 8°.</p>
-      <p>Щелчок ставит C1, Shift + щелчок ставит C2. «Диапазон → Между C1 и C2» переносит частоты курсоров в следующий проход. «X» меняет только вид уже полученных данных. «Фаза» разворачивает фазу между пропусками.</p>
+      <p>Щелчок ставит C1, Shift + щелчок ставит C2. «Диапазон → Между C1 и C2» переносит частоты курсоров в следующий проход. Ось X и строки курсоров показывают заданные частоты. Под ними указаны измеренные частоты и их разность. Если частота повторяется или уменьшается, точки остаются доступны по своим заданиям, а кривая между ними прерывается. «X» меняет только вид уже полученных данных. «Фаза» разворачивает фазу между пропусками.</p>
       <p>Выберите ось под графиком. Введите цену деления и значение в центре или используйте кнопки ±. Колесо и перетаскивание по шкале управляют этой осью. На сетке Ctrl выбирает вертикаль, Ctrl + Shift — фазу или CH2. Двойной щелчок сбрасывает масштаб. Центр оси не меняет напряжение GEN.</p>
       <p>В «Сигнале» выберите частоту записи или откройте строку в «Точках». Нажмите CH1 или CH2, чтобы скрыть канал. «Общая шкала» совмещает нули и задаёт одинаковые В/дел. Здесь размах и DC относятся к последнему захвату, в таблице показано среднее по повторам. На записи отводится 32 МиБ на проход.</p>
       <p>Усиление равно 20 log₁₀(CH2 / CH1). Отставание CH2 даёт отрицательную фазу. Пропуски исключаются из расчётов. Причины приведены в таблице точек.</p>
+      <p>Из таблицы T10 можно получить усиление без достоверной фазы. Строка «Только усиление» (код 7) участвует в АЧХ, определении пика и полосы. Для ФЧХ, групповой задержки, запасов устойчивости и сравнения с эталоном это пропуск.</p>
+      <p>В «Точках» откройте «RC-фильтр» для оценки однозвенной цепи по исходному CH2/CH1. Подбор одновременно использует усиление и фазу. Срез модели соответствует ослаблению на 3,0103 дБ относительно её полосы пропускания. Пересечение по измерениям требует соседних точек без пропуска. Если остатки велики или образуют закономерный изгиб, проверьте применимость модели, нагрузку и запаздывание кабелей. Отдельно R и C по одному срезу определить нельзя.</p>
       <p>«Запасы» показывает запас по фазе на частотах пересечения 0 дБ и запас по усилению при −180°. Используйте этот режим при измерении петлевого усиления. Для примера выберите в демо «Петля ОС».</p>
       </details>
     </section>

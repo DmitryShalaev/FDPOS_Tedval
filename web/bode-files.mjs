@@ -1,4 +1,6 @@
+import { crc32 } from "./checksum.mjs";
 import { driveSettings } from "./bode-generator.mjs";
+import { GAIN_ONLY, gainOnly } from "./bode-point.mjs";
 
 // JSON field names carry their units. Changing a display unit never
 // scales the stored frequencies. Keep full JS number precision in all exports.
@@ -52,7 +54,7 @@ function validateSettings(c) {
   tolerances(c);
 }
 
-function validatePoints(points) {
+function validatePoints(points, source) {
   check(Array.isArray(points) && between(points.length, 1, 501), "Ожидается от 1 до 501 точки.");
   let previous = 0;
   for (const p of points) {
@@ -60,6 +62,8 @@ function validatePoints(points) {
       "Частоты должны возрастать в пределах от 10 Гц до 50 МГц.");
     previous = p.hz;
     check(Number.isInteger(p.code) && between(p.code, 0, 255), "Неверный код отклонения точки.");
+    check(p.code !== GAIN_ONLY || (source === "table" && gainOnly(p)),
+      "Точка без фазы должна содержать усиление из таблицы прибора.");
     check(p.code !== 0 || (finite(p.gain) && finite(p.phase)), "В принятой точке отсутствует усиление или фаза.");
     check([p.dc1, p.dc2].every(v => v == null || finite(v)), "Неверное значение DC канала.");
     for (const key of ["gain", "phase", "measuredHz", "vpp1", "vpp2", "gainSd", "phaseSd"]) {
@@ -87,12 +91,7 @@ function fields(record, schema, reading = false) {
 // CRC-32/ISO-HDLC over the UTF-8 bytes of compact JSON before appending
 // crc32. Detects accidental edits and truncation, does not authenticate origin.
 function checksum(body) {
-  let crc = -1;
-  for (const byte of encoder.encode(JSON.stringify(body))) {
-    crc ^= byte;
-    for (let i = 0; i < 8; ++i) crc = (crc >>> 1) ^ (-(crc & 1) & 0xedb88320);
-  }
-  return ((~crc) >>> 0).toString(16).padStart(8, "0");
+  return crc32(encoder.encode(JSON.stringify(body))).toString(16).padStart(8, "0");
 }
 
 function version(body) {
@@ -145,7 +144,7 @@ export function encodeReference(points, config) {
   // Only an internal sweep has a complete set of generator parameters.
   const settings = source === "table" || source === "external" || config?.external ? null : config;
   if (settings != null) validateSettings(settings);
-  validatePoints(points);
+  validatePoints(points, source);
   return writeJson({
     format: REFERENCE, version: 1, source, transfer: "CH2/CH1", phaseConvention: "CH2_lag_negative",
     config: settings == null ? null : fields(settings, SETTINGS),
@@ -167,7 +166,7 @@ export function decodeReference(input) {
   }
   check(Array.isArray(data.points) && data.points.length <= 501, "Неверный формат эталона Боде.");
   const points = data.points.map(p => fields(p, POINT, true));
-  validatePoints(points);
+  validatePoints(points, source);
   return { points, config, source };
 }
 
@@ -221,6 +220,12 @@ function markerLines(points, m) {
       "Unity_gain_Hz=" + number(item.hz) + "; loop_phase_margin_deg=" + number(item.phaseMargin) :
       "Phase_crossover_Hz=" + number(item.hz) + "; loop_gain_margin_dB=" + number(item.gainMargin));
   }
+  if (m.delays) {
+    check(Array.isArray(m.delays) && m.delays.length === points.length && m.delays.every((delay, i) =>
+      delay === null || (finite(delay) && points[i - 1]?.code === 0 &&
+      points[i].code === 0 && points[i + 1]?.code === 0)), "Проверьте оценки групповой задержки.");
+    lines.push("Group_delay=three_point_derivative; unit=s; endpoints_and_gaps=blank");
+  }
   return lines;
 }
 
@@ -250,8 +255,9 @@ function describeSource(points, c) {
 }
 
 function details(points, c, markers, comparison) {
-  validatePoints(points);
+  validatePoints(points, c.source);
   const lines = describeSource(points, c);
+  if (points.some(gainOnly)) lines.push("Rejection_code_7=gain_only; phase_unavailable");
   if (c.partial) lines.push("Partial_sweep=true");
   if (comparison && comparison.referenceSource != null) {
     const source = comparison.referenceSource;
@@ -267,7 +273,7 @@ function details(points, c, markers, comparison) {
   return [...lines, ...markerLines(points, markers)];
 }
 
-function rows(points, config, comparison, separator) {
+function rows(points, config, comparison, separator, delays) {
   const frequency = config.source === "table" ? "Table_Hz" :
     config.source === "external" || config.external === true ? "Input_Hz" : "Set_Hz";
   const columns = ["Index", frequency, "Measured_Hz", "Gain_dB", "Phase_deg", "CH1_Vpp", "CH2_Vpp",
@@ -275,6 +281,7 @@ function rows(points, config, comparison, separator) {
   const withDc = points.some(p => p.dc1 !== undefined || p.dc2 !== undefined);
   if (withDc) columns.push("CH1_DC_V", "CH2_DC_V");
   if (comparison) columns.push("Reference_gain_dB", "Reference_phase_deg", "Delta_gain_dB", "Delta_phase_deg", "Result");
+  if (delays) columns.push("Group_delay_s");
   const lines = [columns.join(separator)];
   for (const [i, p] of points.entries()) {
     const values = [i + 1, p.hz, p.measuredHz, p.gain, p.phase, p.vpp1, p.vpp2, p.count, p.gainSd, p.phaseSd, p.code];
@@ -283,6 +290,7 @@ function rows(points, config, comparison, separator) {
     if (r) values.push(r.referenceGain, r.referencePhase, r.gainDelta, r.phaseDelta);
     const cells = values.map(number);
     if (r) cells.push(r.status);
+    if (delays) cells.push(number(delays[i]));
     lines.push(cells.join(separator));
   }
   return lines;
@@ -290,18 +298,29 @@ function rows(points, config, comparison, separator) {
 
 export function encodeCsv(points, config, markers, comparison) {
   const header = details(points, config, markers, comparison).map(line => "# " + line);
-  return "\uFEFF" + [...header, ...rows(points, config, comparison, ";"), ""].join("\r\n");
+  return "\uFEFF" + [...header, ...rows(points, config, comparison, ";", markers?.delays), ""].join("\r\n");
 }
 
 // These are the paired, possibly averaged samples used by the PC estimator.
 // Time zero is the first received sample, not the hardware trigger.
 export function encodeWave(pair, source) {
-  const { ch1, ch2, zero1, zero2, scale1, scale2, hz, rate } = pair;
-  check(["demo", "usb", "external"].includes(source) && ch1.length && ch1.length === ch2.length &&
+  const { ch1, ch2, zero1, zero2, scale1, scale2, hz, rate, boxcar, reading } = pair;
+  const ac = reading?.acCorrection;
+  check(["demo", "usb", "external"].includes(source) && ch1 instanceof Uint16Array && ch2 instanceof Uint16Array &&
+    ch1.length && ch1.length === ch2.length && (boxcar === undefined || (Number.isInteger(boxcar) && between(boxcar, 1, 50))) &&
+    (ac == null || (finite(ac) && ac > 0)) &&
     [rate, hz, scale1, scale2].every(v => Number.isFinite(v) && v > 0) &&
     [zero1, zero2].every(Number.isFinite), "Неверные данные осциллограммы.");
+  // Keep the sample columns and number of header lines stable. The AC
+  // correction belongs to the sine fit and must never scale DC samples.
+  const acquisition = "# Frequency_Hz=" + hz + "; Sample_rate_Hz=" + rate +
+    "; CH1_zero_Q6=" + zero1 + "; CH1_scale_V_per_Q6=" + scale1 +
+    "; CH2_zero_Q6=" + zero2 + "; CH2_scale_V_per_Q6=" + scale2 +
+    (boxcar === undefined ? "" : "; Boxcar_samples=" + boxcar) +
+    (reading?.measuredHz == null ? "" : "; Measured_Hz=" + number(reading.measuredHz)) +
+    (ac == null ? "" : "; AC_amplitude_correction=" + ac);
   const lines = ["\uFEFF# Source=" + source + (source === "demo" ? "; SIMULATED" : ""),
-    "# Frequency_Hz=" + hz + "; Sample_rate_Hz=" + rate, "Time_s;CH1_V;CH2_V;CH1_Q6;CH2_Q6"];
+    acquisition, "Time_s;CH1_V;CH2_V;CH1_Q6;CH2_Q6"];
   for (let i = 0; i < ch1.length; i++) {
     lines.push([i / rate, (ch1[i] - zero1) * scale1, (ch2[i] - zero2) * scale2, ch1[i], ch2[i]].join(";"));
   }
@@ -311,5 +330,5 @@ export function encodeWave(pair, source) {
 export function encodeReport(points, config, markers, comparison) {
   check(comparison, "Выберите эталон перед сохранением отчёта сравнения.");
   const header = details(points, config, markers, comparison);
-  return ["DPOS350P Bode comparison", ...header, "", ...rows(points, config, comparison, "\t"), ""].join("\r\n");
+  return ["DPOS350P Bode comparison", ...header, "", ...rows(points, config, comparison, "\t", markers?.delays), ""].join("\r\n");
 }

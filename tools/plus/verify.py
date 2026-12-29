@@ -18,7 +18,7 @@ from unicorn.arm_const import (
 )
 
 from plus.armtest import BASE, GEN, SYS, TOUCH, B, Machine, wave
-from plus.extend import DISK, EXT, END, GATE, PC, loadpart
+from plus.extend import DISK, EXT, END, GATE, PC, PANEL_SLOTS, image_symbols, loadpart
 from plus.pack import SHA, PLUS_SHA, build, build_bode, elfparts, sha
 from plus.paths import BUILD, DONOR, ORIG, OUT, ROOT
 from plus.upstream import allowed
@@ -31,14 +31,32 @@ elf = (BUILD / "bode.elf").read_bytes()
 sections, syms = elfparts(elf)
 assert sha(orig) == SHA and sha(mod) == PLUS_SHA
 assert build(orig, elf, False) == mod
+assert image_symbols(mod)["panel"]["rfOptions"] == loadpart("panel", EXT)[1]["rfOptions"]
+for off in (DISK, DISK+PC-EXT, DISK+PANEL_SLOTS[".aux"][0]-EXT, 0x51020+GATE-BASE):
+    changed = bytearray(mod)
+    changed[off] ^= 1
+    try:
+        image_symbols(changed)
+    except ValueError as exc:
+        assert "ELF/ISO mismatch" in str(exc)
+    else:
+        raise AssertionError(f"Stale symbol mapping accepted at {off:#x}")
 hooks = {
+    0x416A8, 0x416BC, 0x416CC, 0x416DC, 0x416F0,
+    0x3A670, 0x3FCF8, 0x3FCFC, 0x416F4, 0x417A8,
+    0x3FCD8, 0x417F8, 0x4180C, 0x41810, 0x41814, 0x41818,
+    0x3D7C4, 0x3D7FC, 0x3D84C, 0x3D89C, 0x3D8D4, 0x3D90C,
+    0x3D944, 0x3D980, 0x3D9BC, 0x3D9F8,
+    0x13240, 0x137E0,  # FDSS frame status and publication
+    0x52960,
     0x6AF08, 0x6B2C4, 0x3A598, 0x4D340,
-    0x18F70,
     0x8CB80,
     0x3476C,
     0x3477C,
     0x3CF5C,
     0x3CF78,
+    0x4C9D8, 0x4CE1C,
+    0x4CD4C, 0x4CD58, 0x4CD68, 0x4CD6C, 0x4CD70, 0x4CD74, 0x4CD78,  # active AutoSet source
     0x346D0,
     0x4197C,
     0x4D19C,
@@ -47,6 +65,7 @@ hooks = {
     0x53AB0,
     0x55F64,
     0x52314,
+    0x52488,  # 50% key only, with the original AutoSet call left intact
     0x417C8,
     0x4F0A4,
     0x4A270,
@@ -57,22 +76,33 @@ hooks = {
 def added(i):
     pc = i - 0x51020
     return (
-        0x23000 <= i < 0x23000 + 58064
+        DISK <= i < DISK + END - EXT
         or (pc & ~3) in hooks
-        or (pc & ~3) in (0x498F4, 0x498F8, 0x498FC, 0x499C0, 0x499E4, 0x31C5C)
-        or pc == 0x90315
+        or (pc & ~3) in (0x498F4, 0x498F8, 0x498FC, 0x31C5C)
+        or pc in (0x902E0, 0x90315)
         or allowed(pc)
         or 0x46680 <= pc < 0x47800
-        or 0x80AA0 <= pc < 0x80AB4
+        or 0x80AA0 <= pc < 0x80AB5
     )
 
 
 raw = build_bode(orig, elf, DONOR.read_bytes())
-assert mod[0x51020 + 0x80AA0 : 0x51020 + 0x80AB5] == b"FDPOS_0.2.7_Plus_T8d\0"
+assert mod[0x51020 + 0x80AA0 : 0x51020 + 0x80AB6] == b"FDPOS_0.2.7_Plus_T10d\0"
 changes = [i for i in range(len(raw) - 36) if raw[i] != mod[i]]
-assert all(added(i) for i in changes)
+unexpected = [hex(i - 0x51020) for i in changes if not added(i)]
+assert not unexpected, unexpected[:20]
 assert {(i - 0x51020) & ~3 for i in changes} >= hooks
-print("Compared with the pinned Bode stage: %d bytes in permitted T8 regions" % len(changes))
+_, gate_symbols = loadpart("gate", GATE)
+for pc, symbol in ((0x3FCD8, "wait_begin"), (0x417F8, "wait_begin"),
+                   (0x4180C, "trigger_service"), (0x41818, "roll_cancel"),
+                   (0x13240, "screen_reply"), (0x137E0, "freeze_screen")):
+    word, = struct.unpack_from("<I", mod, 0x51020 + pc)
+    assert word >> 24 == (0xEA if pc in (0x41818, 0x13240) else 0xEB)
+    delta = ((word & 0xFFFFFF) ^ 0x800000) - 0x800000
+    assert BASE + pc + 8 + 4*delta == gate_symbols[symbol]
+assert struct.unpack_from("<II", mod, 0x51020 + 0x41810) == (0xE3500000, 0x0AFFFFF8)
+assert mod[0x51020 + 0x902E0 : 0x51020 + 0x902E5] == b"kS/s\0"
+print("Compared with the pinned Bode stage: %d bytes in permitted T10 regions" % len(changes))
 # Independent checks on each modified byte and all 9 checksum words.
 parts = list(struct.unpack(">9I", orig[-36:]))
 for i, (a, b) in enumerate(zip(orig[:-36], mod[:-36])):
@@ -81,25 +111,30 @@ for i, (a, b) in enumerate(zip(orig[:-36], mod[:-36])):
     pc = i - 0x51020
     assert (
         added(i)
+        or (pc & ~3) in (0x52974, 0x56078, 0x56378, 0x37AC8, 0x37AD0, 0x3A2C8)
         or 0x37AD8 <= pc < 0x39C00
+        or 0x39C08 <= pc < 0x39EAC
         or (pc & ~3) in (0x39F1C, 0x39FC0, 0x3A004, 0x3A300, 0x3A304, 0x3A42C,
                           0x3A4C0, 0x3A51C, 0x3A538)
-        or 0x39F70 <= pc < 0x39F88
+        or 0x39F20 <= pc < 0x39F40
+        or 0x39F70 <= pc < 0x39FB8
         or 0x3A124 <= pc < 0x3A1A8
-        or 0x3A4C8 <= pc < 0x3A4E4
+        or 0x3A4C8 <= pc < 0x3A514
+        or (pc & ~3) in (0x3A340, 0x3A3F0, 0x3A40C)
+        or 0x3A53C <= pc < 0x3A584
         or 0x45974 <= pc < 0x48E84
         or 0x55FE0 <= pc < 0x55FE8
-        or 0x2A54C <= pc < 0x2A55C
+        or 0x2A54C <= pc < 0x2A59C
     ) and i >= 0x1000
     parts[0] += b - a
     for j in range(8):
         parts[8 - j] += ((b >> j & 1) - (a >> j & 1)) * (i - 0x1000)
 assert [v % 2**32 for v in parts] == list(struct.unpack(">9I", mod[-36:]))
 print("Image", sha(mod), "size", len(mod), "bytes; all 9 footer words verified.")
-for lo, hi in [(0x39C08, 0x39F1C), (0x3A008, 0x3A124), (0x3A1A8, 0x3A300)]:
+for lo, hi in [(0x39C00, 0x39C08), (0x39EAC, 0x39F1C), (0x3A008, 0x3A124), (0x3A1A8, 0x3A2C8), (0x3A2CC, 0x3A300)]:
     region = slice(0x51020 + lo, 0x51020 + hi)
     assert mod[region] == orig[region]
-print("Stock Bode delay calculation, save and acquisition routines preserved.")
+print("Stock Bode calibration data format, save and capture preserved, except autorange retry branch.")
 
 
 def args(m):
@@ -123,7 +158,11 @@ class TestScope(Machine):
         self.text = []
         self.ink = 0
         self.grid = []
-        self.put = lambda k, f: (wave(-45), 1000000, 500000)
+        self.gen = []
+        self.delays = []
+        self.ranges = lambda k: (250, 250)
+        self.period = 40
+        self.put = lambda k, f: (wave(-45, amp=100), 1000000, 500000)
         self.w(SYS + 10, "H", 500)
         self.w(SYS + 0x1E, "H", 10)
         self.w(SYS + 0x41, "B", 6)
@@ -135,7 +174,7 @@ class TestScope(Machine):
         self.w(B + 0xAD08, "d", 1.0)
         self.w(B + 0xACF8, "dd", 1e6, 0.5e6)
         self.w(GEN + 0x2EFC, "I", 1000)
-        self.w(0x42E42898, "III", 50000000, 5000, 2500)
+        self.w(0x42E42898, "6i", 50000000, 5000, 2500, 999, 3000, -3000)
         self.w(B + 0xAC64, "II", 210, 630)
         for pc in (
             0x419CC,
@@ -151,6 +190,7 @@ class TestScope(Machine):
             0x2EA38,
             0x2ECC4,
             0x2CE7C,
+            0x2D164,
             0x2EBC8,
             0x2EBA8,
             0x38DAC,
@@ -175,10 +215,23 @@ class TestScope(Machine):
             samples, a, b = self.put(self.n, freq)
             self.n += 1
             self.feed(samples, getattr(self, "step", 1))
-            self.w(SYS + 0xB30, "I", 250)
-            self.w(SYS + 0xB4C, "I", 250)
+            # The tone estimator consumes the ADC rate, raw limits and both
+            # probe-scaled ranges, not just the two precomputed Vpp fields.
+            rate = round(1000 * freq * self.period * getattr(self, "step", 1))
+            self.w(SYS + 0x530, "QQ", rate, rate)
+            for ch, level in enumerate((a, b)):
+                raw = memoryview(samples[ch]).cast("H")
+                self.w(SYS + 0xB28 + 28 * ch, "II", max(raw) // 64, min(raw) // 64)
+                self.w(SYS + 0x50 + 192 * ch, "Q", round(level * 63 / 200))
+            level_a, level_b = self.ranges(self.n - 1)
+            self.w(SYS + 0xB30, "I", level_a)
+            self.w(SYS + 0xB4C, "I", level_b)
             self.w(SYS + 0x910, "q", a)
             self.w(SYS + 0x970, "q", b)
+        elif p == 0x4D18C:
+            self.gen.append((self.n, self.r(GEN + 0x2EFC, "I")))
+        elif p == 0x42CF0:
+            self.delays.append((self.n, x))
         elif p == 0x49B08:
             self.events += 1
             if self.on_event:
@@ -195,7 +248,7 @@ class TestScope(Machine):
             s = bytes(m.mem_read(v, 12)).split(b"\0")[0]
             self.text.append(s)
             self.w(0x42E68BE4, "H", len(s) * 8)
-        elif p == 0x38E40:
+        elif p in (0x38E40, 0x2D164):
             m.reg_write(UC_ARM_REG_R0, 64)
 
     def sym(self, name, i=0):
@@ -208,7 +261,7 @@ class TestScope(Machine):
         offset=15,
         noise=0,
         dc=0,
-        amp=80,
+        amp=100,
         cal=0,
         step=1,
         idx=0,
@@ -217,6 +270,7 @@ class TestScope(Machine):
     ):
         self.n = 0
         self.step = step
+        self.period = period
         if isinstance(angles, (int, float)):
             angles = [angles] * 3
         self.put = lambda k, f: (
@@ -243,12 +297,30 @@ def err(v, e):
     return abs((v - e + 180) % 360 - 180)
 
 
+def check_native_entry():
+    # Continue through the actual toolbar BLX with no optional RAM module.
+    # Release the Bode menu tile. Only the touch scan and display sinks
+    # are stubbed, leaving stock state backup and window dispatch intact.
+    scope = TestScope(mod)
+    windows = []
+    scope.stub(0x16E20, lambda pc, m: None)
+    scope.stub(0x34454, lambda pc, m: None)
+    scope.stub(0x3CDFC, lambda pc, m: windows.append(args(m)[0]))
+    scope.w(0x42E61FF8 + 0x23C, "B", 2)
+    scope.run(0x527C0)
+    assert windows == [34, 35, 36]
+    assert scope.r(B + 0x45, "B") == 1 and scope.r(B + 0x47, "B") == 0
+    scope.run(0x37AB8)
+    assert not scope.f and not scope.gen and scope.text
+    print("Bode tile release without RAM extension: Hold, no GEN update, no capture.")
+
+
 def check_bode_calibration():
     cal = 0x42E554B0
     inputs = wave(-45)
     frequencies = list(range(1_000_000, 50_000_001, 200_000))
 
-    def run(img, lost_a=None, lost_b=None):
+    def run(img, lost_a=None, lost_b=None, toolbar=False):
         scope, saves = TestScope(img), []
         scope.stub(0x43D54, lambda pc, m: saves.append(scope.n))
         scope.put = lambda k, f: (
@@ -261,7 +333,15 @@ def check_bode_calibration():
             scope.w(cal + 0x4C0 + i * 8, "d", 0.8)
             scope.w(cal + 0xE20 + i * 8, "d", -2.0)
         before = scope.m.mem_read(cal + 0x4C0, 4800)
-        scope.run(0x39EB8)
+        if toolbar:
+            scope.w(B + 0x4C, "ii", 1200, -150)
+            scope.sym("calibrate")
+            assert scope.r(B + 0x4C, "i") == 1200 and scope.r(B + 0x50, "i") == -150
+            assert scope.r(B + 0xAD18, "B") == 0
+            assert scope.r(B + 0x45, "B") == 1 and scope.r(B + 0x47, "B") == 0
+            assert len(scope.gen) == scope.n + 1 and scope.gen[-1][0] == scope.n
+        else:
+            scope.run(0x39EB8)
         assert scope.r(TOUCH + 0x16, "B") == 1
         return scope, saves, before
 
@@ -278,10 +358,10 @@ def check_bode_calibration():
     assert math.isinf(old.r(cal + 0x4C0 + 5 * 8, "d"))
     print("Original Bode calibration: extra 0 Hz capture and infinite gain after one lost input.")
     for pair in [(0, None), (None, 5), (245, 245)]:
-        scope, saves, before = run(mod, *pair)
+        scope, saves, before = run(mod, *pair, toolbar=True)
         assert not saves and scope.r(B + 0x47, "B") == 0
         assert scope.m.mem_read(cal + 0x4C0, 4800) == before
-    scope, saves, _ = run(mod)
+    scope, saves, _ = run(mod, toolbar=True)
     assert scope.f == frequencies and saves == [246]
     for i in range(247):
         assert scope.r(cal + 0x4C0 + i * 8, "d") == (0.5 if i < 246 else 0.8)
@@ -323,13 +403,15 @@ def check_sweep():
         scope.w(B + 0x47, "B", 1)
         scope.run(0x3A300)
         assert not scope.f and scope.r(B + 0x47, "B") == 0
-    samples = wave(-45)
+    samples = wave(-45, amp=100)
     scope.put = lambda k, f: (samples, 0 if k % 3 == 0 else 1000000, 500000)
     scope.w(B + 0x54, "III", 100, 1000, 20)
     scope.run(0x3A300)
     assert scope.text == [f"{i}%".encode() for i in range(0, 101, 5)]
+    assert scope.gen[:21] == [(3 * i, scope.f[3 * i]) for i in range(21)]
+    assert scope.delays == [(3 * i, 1) for i in range(21)]
     assert scope.r(B + 0xAD19, "B") == scope.r(B + 0xAD1A, "B") == 1
-    assert all(scope.r(B + 0x68 + i * 8, "d") == 0.5 for i in range(21))
+    assert all(abs(scope.r(B + 0x68 + i * 8, "d") - 0.5) < 1e-10 for i in range(21))
     scope.w(B + 0x47, "B", 0)
     scope.w(B + 0xAC60, "B", 1)
     scope.sym("plot")
@@ -337,6 +419,67 @@ def check_sweep():
     assert scope.r(B + 0xAC88, "d") == scope.r(B + 0xACA0, "d") == -32768
     assert not any(scope.m.mem_read(B + 0x8D20, 2 * 840))
     print("Invalid sweep guard, 0..100% progress, recovered repeats and cancelled rows: OK")
+    # Dense sweep. Adjacent integer frequencies may coincide. Preserve
+    # every independent triple even when suppressing a redundant repaint.
+    dense = TestScope(mod)
+    dense.period = 8
+    short = wave(-45, period=8, n=132)
+    dense.put = lambda k, f: (short, 1_000_000, 500_000)
+    dense.w(B + 0x54, "III", 10, 11, 500)
+    dense.run(0x3A300)
+    assert dense.text == [f"{i}%".encode() for i in range(101)]
+    assert dense.n == 1503 and set(dense.f) == {10, 11}
+    assert dense.gen[:501] == [(3 * i, dense.f[3 * i]) for i in range(501)]
+    assert dense.delays == [(3 * i, 1) for i in range(501)]
+    assert all(dense.r(B + 0x7D68 + 2 * i, "h") == -45 for i in range(501))
+    print("501 points: 1503 captures, 501 GEN setups, 501 settling delays, 101 progress updates.")
+
+
+def check_autorange():
+    for channel in (0, 1):
+        scope = TestScope(mod)
+        sig = wave(-45)
+        scope.put = lambda k, f: (sig, 900_000 if k == 0 else 1_000_000, 800_000 if k == 0 else 500_000)
+        scope.ranges = lambda k: tuple(420 if c == channel and k == 0 else 250 for c in (0, 1))
+        scope.run(0x3A044, 1000)
+        assert scope.n == 2 and scope.delays == [(0, 1)]
+        assert scope.r(B + 0xACF8, "d") == 1_000_000 and scope.r(B + 0xAD00, "d") == 500_000
+        # A noisy signal hunting between adjacent ranges used to keep
+        # the instrument in an unbounded loop, including in calibration.
+        bad = TestScope(mod)
+        bad.put = scope.put
+        bad.ranges = lambda k: tuple((120 if k & 1 else 420) if c == channel else 250 for c in (0, 1))
+        bad.run(0x3A044, 1000)
+        assert bad.n == 24 and bad.r(B + 0xACF8, "d") == bad.r(B + 0xAD00, "d") == 0
+        bad.sym("measure")
+        assert bad.n == 72 and bad.r(B + 0x3EE8, "d") == bad.r(B + 0x7D68, "h") == -32768
+        saves = []
+        bad.stub(0x43D54, lambda pc, m: saves.append(bad.n))
+        bad.put = lambda k, f: (sig, 1_000_000, 500_000)
+        bad.ranges = lambda k: (420 if k % 2 == 0 else 120, 250)
+        bad.sym("calibrate")
+        assert not saves and bad.n == 96 and bad.r(B + 0x47, "B") == 0
+    print("Autorange on either channel: same-record pair, bounded retries, no stale gain/save.")
+
+
+def check_clipping():
+    clean = wave(-35, period=72, amp=100)
+    for channel, rail in [(0, 0), (1, 0), (0, 32192), (1, 65535)]:
+        scope = TestScope(mod)
+        scope.period = 72
+        bad = list(clean)
+        ch = bytearray(bad[channel])
+        struct.pack_into("<H", ch, 2 * 333, rail)
+        bad[channel] = bytes(ch)
+        scope.put = lambda k, f: (bad, 1_000_000, 2_000_000)
+        scope.run(0x3A044, 1000)
+        scope.sym("measure")
+        assert scope.r(B + 0x3EE8, "d") == scope.r(B + 0x7D68, "h") == -32768
+        scope.put = lambda k, f: (bad, 1_000_000, 2_000_000) if k == 4 else (clean, 1_000_000, 500_000)
+        scope.run(0x3A044, 1000)
+        scope.sym("measure")
+        assert abs(scope.r(B + 0x68, "d") - 0.5) < 1e-10 and scope.r(B + 0x7D68, "h") == -35
+    print("Both Q6 rails on either input: suppress clipped gain and phase, retain good repeats.")
 
 
 def check_shade():
@@ -362,8 +505,11 @@ def check_shade():
     print("Bode overlay blending matches the original RGB565 rectangle pixel for pixel.")
 
 
+check_native_entry()
 check_bode_calibration()
 check_sweep()
+check_autorange()
+check_clipping()
 check_shade()
 m = TestScope(mod)
 old = Machine(orig)
@@ -395,6 +541,7 @@ def rc(f, hp=False):
 
 def sweep(hp):
     scope = TestScope(mod)
+    scope.period = 37.91
     _, gate = loadpart("gate", GATE)
     _, pc = loadpart("pc", PC)
     scope.m.mem_write(EXT, mod[DISK:DISK + END - EXT])
@@ -405,7 +552,7 @@ def sweep(hp):
 
     def feed(k, f):
         p, r = rc(f, hp)
-        return wave(p, period=37.91, offset=k * 37), 1000000, round(r * 1000000)
+        return wave(p, period=scope.period, offset=k * 37, amp=100), 1000000, round(r * 1000000)
 
     scope.put = feed
     scope.run(0x37AB8)
@@ -419,7 +566,7 @@ def sweep(hp):
     print("HP" if hp else "LP", scope.n, "acquisitions", scope.f[::3])
     assert scope.n == 75 and all(len(set(scope.f[i : i + 3])) == 1 for i in range(0, 75, 3))
     assert abs(scope.f[24] - 1000) <= 1
-    assert len(scope.labels) == 14 and len(scope.levels) == 14, (scope.labels, scope.levels)
+    assert len(scope.labels) == 16 and len(scope.levels) == 14, (scope.labels, scope.levels)
     print("Axis labels and cursor phase:", [round(v, 2) for _, _, v in scope.labels])
     assert abs(scope.labels[0][2] - scope.r(B + 0x20, "d")) < 1e-8
     for j in range(25):
@@ -431,7 +578,7 @@ def sweep(hp):
     assert abs(scope.r(B + 0xAC88, "d") + 3.01) < 0.02
     assert abs(scope.r(B + 0xAC70, "d") - 1000) < 0.1
     assert abs(scope.labels[-3][2] - (-45 + 90 * hp)) <= 1
-    assert all(t in scope.text for t in (b"C1 ", b"C2 ", b"DC ", b"deg")), scope.text
+    assert all(t in scope.text for t in (b"C1 ", b"C2 ", b"dC ", b"deg")), scope.text
     for ink in (0x88FF, 0xFF8800):
         points = [(x, a, b) for c, x, a, b in scope.lines if c == ink]
         assert len(points) >= 835, (ink, len(points))
@@ -496,7 +643,7 @@ assert all(a > 58 for c, x, a, b in m.lines if c == 0x88FF)
 print("Gaps, missing cursor labels, phase outside +/-180: OK")
 # Three distinct input ratios with a known arithmetic mean.
 m2 = TestScope(mod)
-m2.put = lambda k, f: (wave(-45), 1000000, [400000, 500000, 600000][k % 3])
+m2.put = lambda k, f: (wave(-45, amp=100), 1000000, [400000, 500000, 600000][k % 3])
 m2.run(0x3A044, 1000)
 m2.sym("measure")
 assert abs(m2.r(B + 0x68, "d") - 0.5) < 1e-10
@@ -537,7 +684,8 @@ hp.labels.clear()
 hp.run(0x37AB8)
 assert hp.n == 75 and hp.labels[-3][2] == 45
 hp.w(B + 0x45, "B", 0)
-hp.put = lambda k, f: (wave(-90), 1000000, 1000000)
+hp.period = 40
+hp.put = lambda k, f: (wave(-90, amp=100), 1000000, 1000000)
 hp.labels.clear()
 hp.run(0x37AB8)
 assert hp.n == 150 and hp.labels[-3][2] == -90

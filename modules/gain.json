@@ -1,0 +1,9 @@
+{
+  "name": "GAIN MONITOR",
+  "outputs": [
+    {"label": "Ref Vpp", "expr": "vpp1", "unit": "V", "digits": 4},
+    {"label": "Out Vpp", "expr": "vpp2", "unit": "V", "digits": 4},
+    {"label": "Gain", "expr": "20 * log10(out2 / out1)", "unit": "dB"},
+    {"label": "Mean gain", "expr": "mean(out3)", "unit": "dB"}
+  ]
+}

@@ -103,7 +103,7 @@ export function createScopeStream(canvas, { onStats, onError, onStatus }) {
         first = waiting = false;
       }
       // pixels may share decodeBuffer. Consumers inspect it synchronously.
-      onStats?.({ fps, bytes: frame.wireBytes, transport, pixels: frame.pixels });
+      onStats?.({ fps, bytes: frame.wireBytes, transport, pixels: frame.pixels, grid: frame.grid });
       if (single) return true;
       const delay = 1000 / 60 - (performance.now() - started);
       if (delay > 0) await waitForPoll(delay, signal);

@@ -1,6 +1,7 @@
 // Execute the two live Roll call sites in the shipped ARM program. Only the
 // cache flush and the stock label painter are isolated from the board model.
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -19,6 +20,7 @@ for (const name of ["ArmCore", "DisplayCPU"]) {
     assert.ok(start !== -1 && end !== -1);
     vm.runInContext(html.slice(start, end + endLine.length), decoder);
 }
+legacy.cpu(decoder);
 
 const nm = path.join(root, "local/tools/arm-gnu-15.2.rel1/bin/arm-none-eabi-nm.exe");
 const table = execFileSync(nm, ["-n", path.join(root, "build/math/math.elf")], {encoding: "utf8"});
@@ -28,7 +30,7 @@ function address(name) {
     return parseInt(row, 16);
 }
 const { modName } = JSON.parse(read("firmware.json"));
-const image = read("build/math/" + modName + ".iso");
+const image = read(legacy.image("build/math/" + modName + ".iso"));
 const ram = 0x40000000, sys = 0x40544e68;
 const back = 0x41bfbf68, front = 0x41fb8fe8;
 const buf = new ArrayBuffer(64 * 1024 * 1024);

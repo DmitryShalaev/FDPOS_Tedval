@@ -44,7 +44,7 @@ class LF(Machine):
         self.w(SYS + 0x110, "q", 1000000)
         self.w(SYS + 0x58, "q", 1000000)
         self.w(SYS + 0x118, "q", 1000000)
-        self.w(0x42E42898, "III", 50000000, 5000, 2500)
+        self.w(0x42E42898, "6i", 50000000, 5000, 2500, 999, 3000, -3000)
         self.w(B + 0xAC64, "II", 10, 40)
         self.w(B + 0xAC60, "B", 1)
         self.w(B + 0x54, "III", 10, 100, 20)
@@ -88,7 +88,7 @@ class LF(Machine):
             0x2D164,
         ):
             self.watch(pc, self.stub)
-        for pc in (0x4191C, 0x419CC, 0x37AB8, 0x3A044, 0x3A51C, 0x3A504, 0x3A4E4):
+        for pc in (0x4191C, 0x419CC, 0x37AB8, 0x3A044, 0x3A53C, 0x3A51C, 0x3A504, 0x3A4E4):
             self.watch(pc, self.watchcall)
 
     def watch(self, pc, cb):
@@ -112,14 +112,18 @@ class LF(Machine):
             self.records.append((f, ticks, step, n, samples_per_sec))
             # Put generated data at the measured stride in the two stock buffers.
             assert 0 < step <= 50 and 0 < n <= 201000 and 0 < f and samples_per_sec > 0
-            p = samples_per_sec / (step * f)
+            # Record the ADC clock above. Generate the injected Q6 pair on
+            # the post-interpolation grid, as in the actual capture.
+            p = self.r(SYS + 0x530, "Q") / (1000 * step * f)
             for k, phase in enumerate((0, self.ph)):
-                a = bytearray(n * 2)
+                a = bytearray()
                 for j in range(0, n, step):
                     y = 250 + 100 * (self.ref if k == 0 else self.response) * math.sin(
                         2 * math.pi * j / (step * p) + math.radians(phase + len(self.records) * 41)
                     )
-                    struct.pack_into("<H", a, j * 2, round(y * 64))
+                    a.extend(struct.pack("<H", round(y * 64)) * min(step, n - j))
+                raw = memoryview(a).cast("H")
+                self.w(SYS + 0xB28 + 28 * k, "II", max(raw) // 64, min(raw) // 64)
                 m.mem_write(DATA + 0x62250 * k, bytes(a))
             self.w(SYS + 0xB30, "I", 420 if self.autorange and len(self.records) == 1 else 250)
             self.w(SYS + 0xB4C, "I", 250)
@@ -142,6 +146,13 @@ def check_lf():
     assert sha(orig) == SHA and sha(mod) == PLUS_SHA
     _, syms = elfparts((BUILD / "bode.elf").read_bytes())
     expected = 20 * math.log10(0.5)
+
+    def correct_gain(m, k):
+        # Below 1 MHz the estimator now sees the quantized sine, not the
+        # nominal injected Vpp. Keep the high-frequency check unchanged.
+        limit = 0.0002 if m.records[3 * k][0] < 1_000_000 else 1e-8
+        return abs(m.r(B + 0x3EE8 + 8 * k, "d") - expected) < limit
+
     print(
         "LF: real timing, timebase mode, dispatcher, math, scaling and formatting; mock full-record input."
     )
@@ -165,13 +176,14 @@ def check_lf():
         fresh = LF(mod, mode)
         fresh.run(0x37AB8)
         assert len(fresh.records) == 63 and 0x4191C not in fresh.calls
-        assert 0x3A4E4 not in fresh.calls and 0x3A504 not in fresh.calls
-        assert all(abs(fresh.r(B + 0x3EE8 + 8 * k, "d") - expected) < 1e-8 for k in range(21))
+        assert fresh.calls.count(0x3A4E4) == 63 and 0x3A504 not in fresh.calls
+        assert fresh.calls.count(0x3A044) == 21 and fresh.calls.count(0x3A53C) == 42
+        assert all(correct_gain(fresh, k) for k in range(21))
         assert all(fresh.r(B + 0x7D68 + 2 * k, "h") == -45 for k in range(21))
         assert fresh.rows[-6:] == [-6.02, -45, -6.02, -45, 0, 0] and 999 not in fresh.rows
         assert fresh.r(SYS + 0x2A9, "B") == 33
         print(
-            "T8 mode %d, 10..100 Hz: 63 full-record calls, 21 valid points, cursor -6.02 dB / -45 deg."
+            "T10 mode %d, 10..100 Hz: 63 full-record calls, 21 valid points, cursor -6.02 dB / -45 deg."
             % mode
         )
     p = LF(mod)
@@ -203,9 +215,9 @@ def check_lf():
         actual = [r[0] for r in z.records]
         required = [round(lo * (hi / lo) ** (j / 20)) for j in range(21) for _ in range(3)]
         assert actual == required and actual[0] == lo and actual[-1] == hi
-        assert all(abs(z.r(B + 0x3EE8 + 8 * j, "d") - expected) < 1e-8 for j in range(21))
+        assert all(correct_gain(z, j) for j in range(21))
         assert all(z.r(B + 0x7D68 + 2 * j, "h") == -45 for j in range(21))
-        print("T8 %d..%d Hz, 63 generator requests with nearest integer rounding: OK" % (lo, hi))
+        print("T10 %d..%d Hz, 63 captures with nearest integer rounding: OK" % (lo, hi))
     p.w(SYS + 0x588, "B", 33)
     p.run(0x3BE78)
     assert p.r(SYS + 0x28, "B") == 1

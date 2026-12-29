@@ -1,0 +1,29 @@
+{
+  "name": "RIPPLE CH1",
+  "outputs": [
+    {
+      "label": "DC",
+      "expr": "raw_dc1",
+      "unit": "V",
+      "digits": 5
+    },
+    {
+      "label": "AC RMS",
+      "expr": "1000 * raw_ac1",
+      "unit": "mV",
+      "digits": 4
+    },
+    {
+      "label": "AC pp",
+      "expr": "1000 * (raw_max1 - raw_min1)",
+      "unit": "mV",
+      "digits": 4
+    },
+    {
+      "label": "AC / DC",
+      "expr": "100 * raw_ac1 / abs(raw_dc1)",
+      "unit": "%",
+      "digits": 3
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 // Compare the native font initializer on both ARM images and check the atlas
 // pixel payloads used by font_char_draw / font_char_tint_draw byte for byte.
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -16,7 +17,8 @@ for (const name of ["ArmCore", "DisplayCPU"]) {
   vm.runInNewContext(player.slice(start, end) + "\nglobalThis." + name + "=" + name, runtime);
 }
 function nativeFonts(file) {
-  const app = fs.readFileSync(path.join(root, file));
+  const source = path.join(root, file);
+  const app = file.startsWith("build/stock/") ? fs.readFileSync(source) : legacy.app(source);
   const memory = new ArrayBuffer(64 * 1024 * 1024);
   new Uint8Array(memory).set(app);
   const cpu = new runtime.DisplayCPU(new DataView(memory), new Map());

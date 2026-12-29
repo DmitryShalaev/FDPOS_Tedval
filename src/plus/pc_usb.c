@@ -81,12 +81,89 @@ int pc_cancelled(void)
     return cancel_reason != 0;
 }
 
+/* Return the reserved zero marker for any clipped group. Keeping
+   the sample loop separate leaves both power words in registers. */
+static __attribute__((noinline)) unsigned block_sum(const uint16_t *src, unsigned group,
+                                                    uint64_t *power)
+{
+    uint64_t energy = *power;
+    unsigned sum = 0;
+    do {
+        unsigned x = *src++;
+        if (x - 1 >= 32191)
+            return 0;
+        sum += x;
+        energy += (uint64_t)x * x;
+    } while (--group);
+    *power = energy;
+    return sum;
+}
+
+/* Frame counters, mHz clocks and sums of squares are below 2^53. */
+static inline double exact(uint64_t a)
+{
+    return (uint32_t)a + (uint32_t)(a >> 32) * 4294967296.0;
+}
+
+/* Probe a candidate nominal tone on the block means. A conservative
+ * lower bound on its projection is enough: an uncertain frame falls
+ * back to raw transfer and the frequency-refined fit on the host. */
+static __attribute__((noinline)) int coherent(const uint16_t *a, const struct pc_frame *f,
+                                              uint64_t total, uint64_t power,
+                                              unsigned tail, unsigned rest)
+{
+    unsigned m = f->count;
+    double g = f->step;
+    double w = (6283.185307179586 * result.config.hz) * g / exact(f->rate_mhz);
+    double c = ((double (*)(double))0x40066531u)(w);
+    double mu = exact(total) / (m * g + rest);
+    double energy = (exact(power) - mu * exact(total)) / g;
+    /* Goertzel in reverse order gives the first two states of a
+       forward sinusoid, with no phase extraction or DC sensitivity. */
+    double u = 0, v = 0;
+    unsigned lo = 65535, hi = 0;
+    for (unsigned j = m; j; --j) {
+        unsigned sample = a[j - 1];
+        if (sample < lo)
+            lo = sample;
+        if (sample > hi)
+            hi = sample;
+        double next = sample - mu + 2 * c * u - v;
+        v = u;
+        u = next;
+    }
+    if (!lo || hi - lo < 129)
+        return 1; /* Compact data already reject this channel. */
+    double x = 2 * (u - c * v) / m, y = 2 * (c * u - v) / m, explained = 0;
+    for (unsigned j = 0; j < m; ++j) {
+        /* Each error is at most half a count. Lose |x| at worst. */
+        explained += x * (2 * (a[j] - mu) - x) - __builtin_fabs(x);
+        double next = 2 * c * x - y;
+        y = x;
+        x = next;
+    }
+    explained += x * (2.0 * tail - rest * (2 * mu + x)) / g;
+    /* The trial model is constant within each block. At 64 or more
+       groups/cycle its angle to a full-rate sinusoid is below 0.031
+       radians. asin(sqrt(1 - .973)) + .031 < asin(sqrt(1 - .96)).
+       See docs/response-t10-ru.md for rounding and partial groups. */
+    return explained >= 0.973 * energy;
+}
+
+static void uncompressed_pair(const struct pc_frame *f)
+{
+    for (unsigned k = 0; k < 2; k++) {
+        const uint16_t *src = (const uint16_t *)(k ? PC_CH2 : PC_CH1) + f->start;
+        COPY(SNAP(k), src, f->count * 2);
+    }
+}
+
 /* HIGH bit 15 requests paired box averages. Keep at least 64 samples per
  * cycle where possible. Identical windows give both phasors the same delay.
  * A clipped sample must still cause a rejection after averaging. */
-static void snapshot(struct pc_frame *f)
+static __attribute__((noinline, optimize("O2"))) void snapshot(struct pc_frame *f)
 {
-    unsigned group = 1;
+    unsigned group = 1, original = f->count;
     if (compact) {
         group = (f->count + 2047) / 2048;
         if (group > 50)
@@ -96,21 +173,31 @@ static void snapshot(struct pc_frame *f)
         f->step = group;
         f->count /= group;
     }
+    if (group == 1) {
+        uncompressed_pair(f);
+        return;
+    }
     for (unsigned k = 0; k < 2; k++) {
         const uint16_t *src = (const uint16_t *)(k ? PC_CH2 : PC_CH1) + f->start;
         uint16_t *dst = (void *)SNAP(k);
-        if (group == 1) {
-            COPY(dst, src, f->count * 2);
-            continue;
-        }
+        uint64_t total = 0, power = 0;
         for (unsigned i = 0; i < f->count; i++) {
-            unsigned sum = 0, clipped = 0;
-            for (unsigned j = 0; j < group; j++) {
-                unsigned x = *src++;
-                clipped |= x - 1 >= 32191;
-                sum += x;
-            }
-            dst[i] = clipped ? 0 : (sum + group / 2) / group;
+            unsigned sum = block_sum(src, group, &power);
+            src += group;
+            total += sum;
+            dst[i] = (sum + group / 2) / group;
+        }
+        /* Never publish an irregular last bin, but include that tail
+           in both the overload and full-record power tests. */
+        unsigned rest = original - f->count * group;
+        unsigned tail = rest ? block_sum(src, rest, &power) : 0;
+        if (rest && !tail)
+            dst[f->count - 1] = 0;
+        else if (!coherent(dst, f, total + tail, power, tail, rest)) {
+            f->step = 1;
+            f->count = original;
+            uncompressed_pair(f);
+            return;
         }
     }
 }
@@ -187,6 +274,12 @@ static void native_table(void)
             row[0] = BODE(unsigned, 0x3ee8 + 8*i);
             row[1] = BODE(unsigned, 0x3eec + 8*i);
             row[2] = (int)BODE(int16_t, 0x7d68 + 2*i);
+            /* Preserve a usable gain across an ambiguous phase branch.
+             * DBT7 previously used -32768 both for a bad pair (including
+             * no input, 0 dB placeholder) and for a missing phase alone.
+             * Legacy readers reject -32767 as well. */
+            if (row[2] == (unsigned)-32768 && BODE(double, 0x3ee8 + 8*i) != -32768.0)
+                row[2] = (unsigned)-32767;
         } else {
             row[0] = row[1] = 0;
             row[2] = (unsigned)-32768;
@@ -304,5 +397,9 @@ bad:
     pending = 0;
     STALL();
 }
+static int wake(void)
+{
+    return state == POSTED || cancel_reason;
+}
 __attribute__((used, section(".pc_api")))
-const PcInterface pc_api = {request, service, cancel, finish, native_table, frequency, gen_channel};
+const PcInterface pc_api = {request, service, cancel, finish, native_table, frequency, gen_channel, wake};

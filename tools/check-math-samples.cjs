@@ -2,6 +2,7 @@
 // known capture words to the shipped ARM program and records its plot calls.
 // An optional directory containing app.bin and math.elf can select an earlier build.
 "use strict";
+const legacy = require("./plus-legacy.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -9,7 +10,7 @@ const vm = require("node:vm");
 const { execFileSync } = require("node:child_process");
 
 const root = path.resolve(__dirname, "..");
-const bin = path.resolve(root, process.argv[2] || "build/math");
+const bin = path.resolve(root, legacy.plus ? "build/math" : process.argv[2] || "build/math");
 const nm = path.join(root, "local/tools/arm-gnu-15.2.rel1/bin/arm-none-eabi-nm.exe");
 const table = execFileSync(nm, ["-n", path.join(bin, "math.elf")], { encoding: "utf8" });
 function symbol(name) {
@@ -30,7 +31,8 @@ for (const name of ["ArmCore", "DisplayCPU"]) {
 
 const ram = new ArrayBuffer(0x4000000);
 const bytes = new Uint8Array(ram);
-bytes.set(fs.readFileSync(path.join(bin, "app.bin")));
+legacy.cpu(decoder);
+bytes.set(legacy.app(path.join(bin, "app.bin")));
 const memory = new DataView(ram);
 const sys = 0x40544e68;
 const context = 0x43210000;
@@ -287,7 +289,8 @@ console.log("Passed ARM selector checks for exact hold timing, timer wrap, singl
 function zoomToggleCases(image, patched) {
     const view = new DataView(new ArrayBuffer(64 * 1024 * 1024));
     const directory = patched ? bin : path.join(root, "build", image);
-    new Uint8Array(view.buffer).set(fs.readFileSync(path.join(directory, "app.bin")));
+    const app = path.join(directory, "app.bin");
+    new Uint8Array(view.buffer).set(patched ? legacy.app(app) : fs.readFileSync(app));
     const guest = new decoder.DisplayCPU(view, new Map());
     const set = (offset, value, size = 4) => guest.write(sys + offset, value, size);
     const get = offset => guest.read(sys + offset, 1);

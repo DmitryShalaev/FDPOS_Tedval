@@ -1,8 +1,10 @@
+import { frequencyGap, gainOnly, resolvedPhaseStep } from "./bode-point.mjs";
+
 // Plot dimensions and pointer coordinates use CSS pixels. Only the backing
 // store follows the display resolution, leaving the flex layout in charge.
 export function createPlot(canvas, onCursor, onAxes) {
   const ctx = canvas.getContext("2d", { alpha: false });
-  const colors = { gain: "#ff8800", phase: "#0088ff", vpp1: "#ffdd00", vpp2: "#00ddff" };
+  const colors = { gain: "#ff8800", phase: "#0088ff", delay: "#00ee55", vpp1: "#ffdd00", vpp2: "#00ddff" };
   const russian = /^ru\b/i.test(document.documentElement.lang);
   const units = russian ? { Hz: "Гц", s: "с", V: "В", dB: "дБ", "°": "°" } :
     { Hz: "Hz", s: "s", V: "V", dB: "dB", "°": "°" };
@@ -12,13 +14,14 @@ export function createPlot(canvas, onCursor, onAxes) {
   const finite = Number.isFinite;
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   let model, layout, drag, lastAxes, records;
+  const scaleKey = key => model?.relative && (key === "gain" || key === "phase") ? "relative-" + key : key;
 
   // Keep the manual scale in data units per division. Changing the window
   // size or replacing a capture must never silently change a selected V/div.
   // Frequency is in log10(Hz) internally on a logarithmic grid.
   function axis(key, low, high, start, end, divisions, unit) {
     const horizontal = key === "x" || key === "time";
-    const manual = limits.get(key);
+    const manual = limits.get(scaleKey(key));
     const span = (manual?.div ?? (high - low) / divisions) * divisions;
     const center = manual?.center ?? (low + high) / 2;
     const min = manual ? (horizontal ? clamp(center - span / 2, low, high - span) : center - span / 2) : low;
@@ -35,7 +38,7 @@ export function createPlot(canvas, onCursor, onAxes) {
   }
   function axes() {
     return allAxes().map(({ key, unit, div, center }) => ({
-      key, unit, div, center: unit === "dec" ? 10 ** center : center, auto: !limits.has(key)
+      key, unit, div, center: unit === "dec" ? 10 ** center : center, auto: !limits.has(scaleKey(key))
     }));
   }
   function reportAxes() {
@@ -52,8 +55,9 @@ export function createPlot(canvas, onCursor, onAxes) {
   }
 
   function connected(a, b, key, ref) {
+    if (frequencyGap(a, b) || (key === "phase" && b.phaseBreak)) return false;
     const continuous = ref ? model.referenceUnwrapped ?? model.unwrap : model.unwrap;
-    return key !== "phase" || continuous || Math.abs(a[key] - b[key]) <= 180;
+    return key !== "phase" || continuous || (!b.extraTurns && resolvedPhaseStep(a[key] - b[key]));
   }
 
   // Clip before autoscaling. A sparse reference may cross the whole
@@ -66,11 +70,12 @@ export function createPlot(canvas, onCursor, onAxes) {
     if (!first && end === series.length) return series;
     function crossing(index, limit) {
       const a = series[index - 1], b = series[index];
-      if (a?.code !== 0 || b?.code !== 0 || domain(a.hz) >= limit || domain(b.hz) <= limit) return;
+      if ((a?.code !== 0 && !gainOnly(a)) || (b?.code !== 0 && !gainOnly(b)) ||
+        domain(a.hz) >= limit || domain(b.hz) <= limit) return;
       const hz = x.unit === "dec" ? 10 ** limit : limit;
       const t = Math.log(hz / a.hz) / Math.log(b.hz / a.hz);
       const point = { hz, code: 0, edge: true };
-      for (const key of ["gain", "phase", "vpp1", "vpp2"]) {
+      for (const key of ["gain", "phase", "delay", "vpp1", "vpp2"]) {
         if (finite(a[key]) && finite(b[key]) && connected(a, b, key, ref)) {
           point[key] = a[key] + t * (b[key] - a[key]);
         }
@@ -88,9 +93,16 @@ export function createPlot(canvas, onCursor, onAxes) {
     let lo = Infinity, hi = -Infinity;
     if (channel) {
       const { samples, zero, scale } = channel;
-      for (let i = 0; i < samples.length; ++i) {
-        lo = Math.min(lo, samples[i]);
-        hi = Math.max(hi, samples[i]);
+      // The last capture has already been scanned by the estimator.
+      // Its extrema are raw Q6 counts even when a channel clipped.
+      if (finite(channel.min) && finite(channel.max) && channel.min <= channel.max) {
+        lo = channel.min;
+        hi = channel.max;
+      } else {
+        for (let i = 0; i < samples.length; ++i) {
+          lo = Math.min(lo, samples[i]);
+          hi = Math.max(hi, samples[i]);
+        }
       }
       lo = (lo - zero) * scale;
       hi = (hi - zero) * scale;
@@ -98,7 +110,7 @@ export function createPlot(canvas, onCursor, onAxes) {
     } else {
       for (const series of [points, reference]) {
         for (const p of series) {
-          if (p.code !== 0) continue;
+          if (p.code !== 0 && !(name === "gain" && gainOnly(p))) continue;
           if (name === "volts") {
             if (model.show1 !== false && finite(p.vpp1)) hi = Math.max(hi, p.vpp1);
             if (model.show2 !== false && finite(p.vpp2)) hi = Math.max(hi, p.vpp2);
@@ -111,10 +123,14 @@ export function createPlot(canvas, onCursor, onAxes) {
         }
       }
     }
-    if (hi < lo) return name === "phase" ? [-180, 180] : name === "gain" ? [-30, 6] : [-1, 1];
+    if (hi < lo) return name === "phase" ? [-180, 180] : name === "gain" ? [-30, 6] :
+      name === "delay" ? [-.001, .001] : [-1, 1];
     if (name === "volts") return [0, Math.max(hi * 1.1, 0.001)];
     const mid = (hi + lo) / 2;
-    const half = Math.max((hi - lo) * 0.6, name === "phase" ? 5 : name === "gain" ? 0.5 : 0.0005);
+    const minHalf = model.relative ? (name === "phase" ? .05 : .005) :
+      name === "delay" ? Math.max(1e-9, Math.abs(mid) * .001) :
+      name === "phase" ? 5 : name === "gain" ? 0.5 : 0.0005;
+    const half = Math.max((hi - lo) * 0.6, minHalf);
     return [mid - half, mid + half];
   }
 
@@ -236,7 +252,7 @@ export function createPlot(canvas, onCursor, onAxes) {
     ctx.beginPath();
     let previous = null;
     for (const p of series) {
-      if (p.code !== 0 || !finite(p[key])) {
+      if ((p.code !== 0 && !(key === "gain" && gainOnly(p))) || !finite(p[key])) {
         previous = null;
         continue;
       }
@@ -348,7 +364,9 @@ export function createPlot(canvas, onCursor, onAxes) {
     }
     ctx.strokeStyle = "#ff5555";
     ctx.beginPath();
-    for (const p of points) if (p.code !== 0) {
+    // Missing a reference at an adaptive midpoint is a gap in H/H₀, not
+    // a rejected measurement. Reserve red crosses for acquisition faults.
+    for (const p of points) if (p.code !== 0 && !gainOnly(p) && !(model.relative && p.code === 6)) {
       const px = at(p.hz);
       line(px - 3, bottom - 8, px + 3, bottom - 2);
       line(px + 3, bottom - 8, px - 3, bottom - 2);
@@ -423,7 +441,7 @@ export function createPlot(canvas, onCursor, onAxes) {
     function pane(t, b, ...keys) {
       const rows = wave ? 8 : mode === "split" ? 4 : 6;
       const axes = keys.map(key => {
-        const unit = key === "gain" ? "dB" : key === "phase" ? "°" : "V";
+        const unit = key === "gain" ? "dB" : key === "phase" ? "°" : key === "delay" ? "s" : "V";
         const record = wave && records?.[key];
         const y = axis(key, ...(record?.bounds ?? yBounds(key, null, visible, baseline)), b, t, rows, unit);
         y.color = record?.color || colors[key];
@@ -487,8 +505,8 @@ export function createPlot(canvas, onCursor, onAxes) {
     if (!finite(center) || !finite(div) || div < 1e-12 || div > 1e12 ||
         Math.abs(center) > div * 1e10) return false;
     if (a.horizontal && span < (a.high - a.low) * 1e-6) return false;
-    if (a.horizontal && span >= a.high - a.low) limits.delete(a.key);
-    else limits.set(a.key, { center, div });
+    if (a.horizontal && span >= a.high - a.low) limits.delete(scaleKey(a.key));
+    else limits.set(scaleKey(a.key), { center, div });
     paint();
     return true;
   }
@@ -562,7 +580,7 @@ export function createPlot(canvas, onCursor, onAxes) {
   });
   function reset(key) {
     if (key === undefined) limits.clear();
-    else limits.delete(key);
+    else limits.delete(scaleKey(key));
     drag = null;
     paint();
   }
@@ -578,11 +596,25 @@ export function createPlot(canvas, onCursor, onAxes) {
     paint();
   }
   function draw(data) {
+    if (data.mode === "delay") {
+      // Retain every original index for both cursors. A missing derivative
+      // breaks the line without turning a valid gain point into a rejection.
+      const withDelay = (series, delays) => series?.map(({ hz, measuredHz, gapBefore, code, gain, phase, delay }, i) =>
+        ({ hz, measuredHz, gapBefore, code, gain, phase, delay: delays ? delays[i] : delay }));
+      data = { ...data, points: withDelay(data.points, data.markers?.delays),
+        reference: withDelay(data.reference, data.markers?.referenceDelays) };
+    }
     if (model && (model.spacing !== data.spacing || model.from !== data.from || model.to !== data.to)) {
       limits.delete("x");
       drag = null;
     }
-    if (!!model?.unwrap !== !!data.unwrap) limits.delete("phase");
+    if (!!model?.relative !== !!data.relative) {
+      // Changing the normalization must not inherit a small offset/division
+      // from the previous ratio or disturb the scale of the original trace.
+      limits.delete("relative-gain");
+      limits.delete("relative-phase");
+      drag = null;
+    } else if (!!model?.unwrap !== !!data.unwrap) limits.delete(scaleKey("phase"));
     if (model?.mode !== data.mode || model?.show1 !== data.show1 || model?.show2 !== data.show2) drag = null;
     if (data.mode === "wave" && (!records || model?.capture !== data.capture)) {
       // Reusing the immutable record on zoom/pan avoids rescanning both
@@ -597,7 +629,8 @@ export function createPlot(canvas, onCursor, onAxes) {
         for (const n of [1, 2]) {
           const key = "ch" + n;
           const channel = { samples: capture[key], zero: capture["zero" + n],
-            scale: capture["scale" + n], color: colors["vpp" + n] };
+            scale: capture["scale" + n], color: colors["vpp" + n],
+            min: capture.reading?.["min" + n], max: capture.reading?.["max" + n] };
           channel.bounds = yBounds(key, channel);
           records[key] = channel;
         }

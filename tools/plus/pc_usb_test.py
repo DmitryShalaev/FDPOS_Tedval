@@ -1,5 +1,6 @@
 """T8 WinUSB. Drive the installed EP0 interrupt, GUI poll and Bode callbacks."""
 
+import math
 import struct
 from collections import namedtuple
 
@@ -124,7 +125,7 @@ def routing(image):
         b.w(address, "B", 0)
         assert b.request(OPEN) == "stock"
         b.w(address, "B", mode)
-    for req in (0x4F, 0x5E):
+    for req in (0x4F, 0x61):
         assert b.request(req) == "stock"
     for req in ((OPEN, 0, 63), (OPEN, 1), (STATUS, 0), (NEXT_FRAME, 0),
                 (SETTLE, 0), (AMPLITUDE, 9), (AMPLITUDE, 5001), (START, 1)):
@@ -311,13 +312,65 @@ def compact(image):
     b.poll()
     b.record()
     b.w(DATA + 0x62250 + 2 * (s.start + 16), "H", 32192)
+    b.w(DATA + 2 * (s.start + 23751), "H", 0)  # clipped residual after the final full group
     b.poll()
     assert b.status(STATUS, token).phase == AVAILABLE
     assert struct.unpack_from("<3H", b.read(READ2, token, 3958)) == (16064, 0, 16064)
+    assert struct.unpack_from("<2H", b.read(READ1, token, 3958), 3954) == (16064, 0)
     b.status(STOP)
     b.poll()
     b.restored()
     print("1 kHz Q6 payload: 95008 -> 7916 bytes, 24 -> 2 control reads, clipping preserved")
+
+
+def compact_alias(image):
+    # The same geometry supports normal compact data and a tone that
+    # would fold into the excitation bin if only block means were sent.
+    b = Bus(image)
+    hz, rate, count, group = 3900, 4750000, 23752, 12
+    for opcode, value in ((AMPLITUDE, 1000), (SETTLE, 0), (HIGH, 0x8000), (START, hz)):
+        token = b.status(opcode, value).token
+    b.poll()
+
+    def tone(f):
+        return [round(16000 + 10000 * math.cos(math.tau * f * i / rate)) for i in range(count)]
+
+    def packed(data):
+        return struct.pack(f"<{len(data)}H", *data)
+
+    def means(values):
+        return [(sum(values[i:i + group]) + group // 2) // group
+                for i in range(0, count - group + 1, group)]
+
+    clean, high, low = tone(hz), tone(rate / group + hz), tone(rate / group - hz)
+    mild = [x + round(0.15 * (y - 16000)) for x, y in zip(clean, high)]
+    strong = [x + round(0.25 * (y - 16000)) for x, y in zip(clean, low)]
+    # Individually below 4% AC power, together these two tones leave
+    # only about 95.7% in the fundamental. The tail has no compact bin.
+    mixed = [x + round(0.15 * (y + z - 32000)) for x, y, z in zip(clean, low, tone(3 * hz))]
+    last = [16000 + round(0.02 * (x - 16000)) for x in clean]
+    last[-1] = 31361
+    b.record(waveform=lambda *_: packed(clean))
+    b.poll()
+    for i, (a, c, raw) in enumerate(((clean, clean, False), (high, clean, True),
+                                     (clean, low, True), (mild, clean, False),
+                                     (clean, strong, True), (clean, mixed, True),
+                                     (mixed, clean, True), (clean, last, True),
+                                     (clean, clean, False))):
+        if i:
+            token = b.status(NEXT_FRAME, token).token
+            b.poll()
+        b.record(waveform=lambda k, n: packed((a, c)[k]))
+        b.poll()
+        s = b.status(STATUS, token)
+        assert s.phase == AVAILABLE and s.rate == rate * 1000
+        assert (s.step, s.count) == ((1, count) if raw else (group, count // group))
+        for data, op in ((a, READ1), (c, READ2)):
+            assert b.read(op, token, s.count * 2) == packed(data if raw else means(data))
+    b.status(STOP)
+    b.poll()
+    b.restored()
+    print("Compact aliases on either channel return the original pair unchanged")
 
 
 def cancel(image):
@@ -407,6 +460,57 @@ def cancel(image):
     b.restored(True)
 
 
+def frozen_record(image):
+    """The settings, physical samples and their scale are one STOP record."""
+    from plus.pc_capture_test import DATA
+
+    for mode, reason in ((0, "stop"), (1, "reset"), (2, "timeout"), (2, "normal")):
+        b = Bus(image)
+        # Reconfigure a real two-channel record before the PC borrows it.
+        b.w(SYS + 0x3C, "B", 0)
+        b.w(SYS + 0x3E, "B", 1)
+        b.w(SYS + 0x27A, "B", mode)
+        b.call(0x3BE50, 20)
+        b.call(0x4A608)
+        b.call(0x3E708)
+        b.m.mem_write(DATA, bytes(range(250)) * (804000 // 250))
+        b.record(65, 20, start=3)
+        b.w(SYS + 0x3C, "B", reason != "normal")
+        b.w(SYS + 0x9A8, "q", -123450)
+        b.initial = b.settings()
+
+        def data():
+            return [bytes(b.m.mem_read(a, n)) for a, n in (
+                (DATA, 804000), (0x40076F34, 16), (SYS + 0x2C4, 600),
+                (SYS + 0x5A8, 0x48), (SYS + 0x9A8, 192),
+                (SYS + 0x58, 16), (SYS + 0x118, 16))]
+
+        previous = data()
+        begin = b.r(FRAME, "I")
+        external = reason in ("stop", "normal")
+        for hz in (1000, 1000000):
+            token = b.start(hz, 0 if external else 500)
+            b.poll()
+            for _ in range(2):
+                b.record()
+                b.poll()
+            assert b.status(STATUS, token).phase == AVAILABLE
+            assert data()[0] != previous[0]
+            b.w(SYS + 0x9A8, "q", 99999)
+        if reason == "timeout":
+            b.clock(5001)
+        elif reason == "reset":
+            b.gate("pc_misc", 1)
+        else:
+            assert b.status(STOP).phase == STOPPING
+        b.poll()
+        b.restored(external)
+        assert b.r(FRAME, "I") == (begin + 4) & 0xFFFFFFFF
+        for i, (a, c) in enumerate(zip(previous, data())):
+            assert a == c, (reason, i, next(k for k in range(len(a)) if a[k] != c[k]))
+    print("PC Bode: STOP/Single/Normal data, scale and cursor geometry across 2 points and exits OK")
+
+
 def table(image):
     b = Bus(image)
 
@@ -421,10 +525,16 @@ def table(image):
     b.w(B + 0xAD19, "BB", 1, 1)
     expected = bytearray()
     for i in range(501):
-        db, phase = i / 64 - 7, (i - 250 if i != 176 else -32768)
+        db, phase = i / 64 - 7, i - 250
+        if i in (176, 340, 341):
+            phase = -32768
+        if i == 340:
+            db = -32768.0
+        if i == 341:
+            db = 0.0
         b.w(B + 0x3EE8 + 8*i, "d", db)
         b.w(B + 0x7D68 + 2*i, "h", phase)
-        expected.extend(struct.pack("<di", db, phase))
+        expected.extend(struct.pack("<di", db, -32767 if i in (176, 341) else phase))
     b.gate("pc_remember")
     meta = info()
     token = meta[1]
@@ -453,7 +563,9 @@ def main():
     offsets(image)
     channels(image)
     compact(image)
+    compact_alias(image)
     cancel(image)
+    frozen_record(image)
     table(image)
     print("PC Bode: T7/T8 SETUP, signed DC, snapshots, stale tokens, retry, USB reset, timeout and table OK")
 

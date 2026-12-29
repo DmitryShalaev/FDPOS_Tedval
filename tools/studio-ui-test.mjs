@@ -170,6 +170,31 @@ try {
   await page.waitForFunction(() => document.getElementById("timebase").options.length > 0);
   assert.ok(await page.isVisible("#connectionMode #transport"));
   await screenshot("demo");
+  await click("pulseTab");
+  for (const [unit, value] of [["Hz", "1000"], ["MHz", "0.001"], ["kHz", "1"]]) {
+    await page.locator("#pulseUnit").selectOption(unit);
+    assert.equal(await page.inputValue("#pulseHz"), value);
+  }
+  await click("pulseRun");
+  await page.waitForFunction(() => document.getElementById("pulseRecord").length === 4);
+  assert.match(await page.locator("#pulseOrigin").innerText(), /ДЕМО/);
+  assert.match(await page.locator("#pulseCh1").innerText(), /25.00 %/);
+  assert.match(await page.locator("#pulseCh2").innerText(), /75.00 %/);
+  for (const id of ["#pulseCh1", "#pulseCh2"]) assert.match(await page.locator(id).innerText(), /1\.00000 кГц/);
+  assert.match(await page.locator("#pulsePhase").innerText(), /-90.0/);
+  await page.locator("#pulseRecord").selectOption("0");
+  assert.match((await downloadFile("pulseExport")).toString(), /SIMULATED[\s\S]*CH1_duty/);
+  assert.match((await downloadFile("pulseWave")).toString(), /# Source=demo; SIMULATED/);
+  await click("help");
+  await page.waitForSelector("#helpPulse[open]");
+  await page.keyboard.press("Escape");
+  for (const [width, height] of [[320, 680], [390, 844], [881, 680], [1024, 600], [1280, 720], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await screenshot("pulse-" + width);
+    assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth), "Pulse overflow at " + width);
+  }
+  await click("scopeTab");
   await click("help");
   await page.waitForSelector("#helpScope[open]");
   assert.ok(await page.locator("#helpBode[open]").count() === 0);
@@ -184,7 +209,7 @@ try {
   assert.match(await page.locator("#source").innerText(), /ДЕМО/);
   await click("help");
   await page.waitForSelector("#helpBode[open]");
-  assert.match(await page.textContent("#helpBode"), /T8c программно задаёт 0 В\. Выход остаётся электрически подключённым/);
+  assert.match(await page.textContent("#helpBode"), /Начиная с T8c прошивка программно задаёт 0 В\. Выход остаётся электрически подключённым/);
   await click("close");
   await click("scopeTab");
   await page.locator('[data-wave="square"]').click();
@@ -372,6 +397,12 @@ try {
   const stopped = await frameCount();
   await click("fetch");
   await page.waitForFunction(() => document.getElementById("count").textContent === "3 / 3");
+  assert.match(await page.locator("#notice").textContent(), /Пропусков 0 · Только усиление 1/);
+  await click("data");
+  const cells = await page.locator("#table tbody tr").nth(1).locator("td").allTextContents();
+  assert.deepEqual(cells.slice(3, 6), ["18.062", "—", "—"]);
+  assert.equal(cells[13], "Только усиление");
+  await page.keyboard.press("Escape");
   await page.fill("#from", "1000");
   await page.fill("#points", "4");
   await page.fill("#wait", "0");

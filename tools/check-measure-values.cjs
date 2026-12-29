@@ -25,8 +25,9 @@ function address(name) {
 }
 const { modName } = JSON.parse(read("firmware.json"));
 const buf = new ArrayBuffer(64 * 1024 * 1024);
-const plus = process.argv.includes("--plus");
-const iso = plus ? "build/plus/DPOS350P_Plus_T8.iso" : "build/math/" + modName + ".iso";
+const {plus} = require("./plus-legacy.cjs");
+require("./plus-legacy.cjs").cpu(decoder);
+const iso = plus ? "build/plus/DPOS350P_Plus_T10.iso" : "build/math/" + modName + ".iso";
 new Uint8Array(buf).set(read(iso).subarray(0x51020, 0xe6800));
 const ram = 0x40000000, sys = 0x40544e68, output = 0x43200000;
 const mem = new DataView(buf), cpu = new decoder.DisplayCPU(mem, new Map());
@@ -192,7 +193,7 @@ if (plus) {
     assert.deepEqual(centered.slice(0,3),[-8047,-11934,-9990]);
     assert.equal(centered[5],3887);
     assert.deepEqual(centered.slice(6),empty.slice(6));
-    console.log("PASS T8 magnified Math interpolation across one sample.");
+    console.log("PASS T10 magnified Math interpolation across one sample.");
 }
 wide(0x570,0);set(0x3c,0,1);wide(0x530,1e9);
 

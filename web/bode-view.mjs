@@ -1,4 +1,5 @@
-const names = { x: "Частота", time: "Время", gain: "АЧХ", phase: "ФЧХ", volts: "Размах", ch1: "CH1", ch2: "CH2" };
+const names = { x: "Частота", time: "Время", gain: "АЧХ", phase: "ФЧХ", delay: "Групповая задержка",
+  volts: "Размах", ch1: "CH1", ch2: "CH2" };
 const labels = { Hz: "Гц", dec: "дек", s: "с", dB: "дБ", "°": "°", V: "В" };
 const $ = id => document.getElementById(id);
 function units(value, unit, step) {
@@ -80,6 +81,7 @@ export function axisControls(getPlot, reportError) {
 // Keep recent paired records. 501 full records could otherwise retain
 // several hundred megabytes even after the oscilloscope has been released.
 export function waveHistory(limit = 32 * 1024 * 1024) {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError("Неверный размер буфера осциллограмм.");
   const entries = new Map();
   let bytes = 0;
   function drop(hz) {
@@ -90,9 +92,11 @@ export function waveHistory(limit = 32 * 1024 * 1024) {
   return {
     add(hz, pair) {
       if (entries.has(hz)) drop(hz);
-      bytes += pair.ch1.byteLength + pair.ch2.byteLength;
+      const size = pair.ch1.byteLength + pair.ch2.byteLength;
+      if (size > limit) return;
+      bytes += size;
       entries.set(hz, pair);
-      while (entries.size > 1 && bytes > limit) drop(entries.keys().next().value);
+      while (bytes > limit) drop(entries.keys().next().value);
     },
     clear() { entries.clear(); bytes = 0; },
     get: hz => entries.get(hz),

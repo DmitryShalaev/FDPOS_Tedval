@@ -61,7 +61,7 @@ function fixture(t) {
       } else if (request !== 0x43) {
         data.setUint8(0, 7);
         data.setUint8(1, this.waiting ? 1 : 2);
-        data.setUint8(3, 2);
+        data.setUint8(3, this.gridFlags ?? 2);
       }
       return { status: "ok", data };
     },
@@ -78,6 +78,20 @@ function fixture(t) {
   }));
   return { link, device, stream, canvas, paints, frames, errors, events, touches, hide, pointer };
 }
+
+test("FDSS conveys frozen grid, modal and legacy states over all frame transports", async t => {
+  const {link, device, stream, frames} = fixture(t);
+  for (const transport of ["lossless", "bulk", "ep0"]) {
+    if (transport==="bulk") link.lossless=false;
+    if (transport==="ep0") delete link.bulkEndpoint;
+    for (const [flags,grid] of [[15,true],[7,false],[3,undefined],[11,undefined]]) {
+      device.gridFlags=flags;
+      await stream.snapshot(link);
+      assert.equal(frames.at(-1).grid,grid);
+      assert.equal(frames.at(-1).transport,transport);
+    }
+  }
+});
 
 test("stream reuses the lossless buffer, auto snapshots fall back to raw Bulk and EP0", async t => {
   const { link, stream, paints, frames, events, errors } = fixture(t);

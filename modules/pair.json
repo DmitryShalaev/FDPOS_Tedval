@@ -1,0 +1,27 @@
+{
+  "name": "LINEAR FIT",
+  "outputs": [
+    {
+      "label": "Corr",
+      "expr": "raw_corr",
+      "digits": 5
+    },
+    {
+      "label": "Slope",
+      "expr": "raw_cov / (raw_ac1 * raw_ac1)",
+      "digits": 5
+    },
+    {
+      "label": "Offset",
+      "expr": "raw_dc2 - out2 * raw_dc1",
+      "unit": "V",
+      "digits": 5
+    },
+    {
+      "label": "Residual",
+      "expr": "1000 * sqrt(max(0, raw_ac2 * raw_ac2 - out2 * raw_cov))",
+      "unit": "mV",
+      "digits": 3
+    }
+  ]
+}

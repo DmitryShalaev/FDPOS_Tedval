@@ -8,8 +8,10 @@
 *.bmp binary
 *.png binary
 *.iso binary
-testing/plus-t7/*.html text eol=lf
-testing/plus-t8/*.html text eol=lf
+testing/plus-t10/*.html text eol=lf
+testing/plus-t10/SHA256SUMS.txt text eol=lf
+testing/plus-t10/**/*.MOD binary
+*.exe binary
 src/plus/*.c text eol=lf
 src/plus/*.h text eol=lf
 src/plus/original-ui.txt text eol=lf

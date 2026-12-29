@@ -45,6 +45,7 @@ class Rig:
             0x5A694,
             0x4A510,
             0x3E708,
+            0x3A984,  # acquisition timing and GPIO, executed separately by meter_trigger_test
             0x4EEEC,
             0x4D18C,
             0x4ED18,
@@ -81,6 +82,7 @@ class Rig:
         self.w(SYS + 0xA38, "Q", 2500000)
         self.w(0x42E68C94, "fff", 100.0, 0.0, 0.0)
         self.w(0x42E68CA4, "I", 40)
+        self.stub(0x68E74, lambda *_: 40)  # LRADC during trigger waits
         self.w(0x42E68CD8, "I", 5000)
         self.w(GEN + 4, "I", GEN + 2)
         self.w(0x42E42880, "iiii", 1000, 1000, 0, 500)
@@ -107,13 +109,14 @@ class Rig:
     def service(self, f, a, b, c, d):
         self.events.append(f)
         if f == 0x43620:
-            assert (a, b, c, d) == (0, 0x7A000, EXT, END - EXT)
+            assert not a and EXT <= c < c + d <= END and d < 65536 and b == 0x7A000 + c - EXT
             if self.flash:
-                self.mem.mem_write(c, self.img[DISK : DISK + d])
+                i = DISK + c - EXT
+                self.mem.mem_write(c, self.img[i : i + d])
             return int(not self.flash)
         if f == 0x59B8C:
             name = bytes(self.mem.mem_read(b, 48)).split(b"\0")[0].decode()
-            assert name.startswith("/T4"), name
+            assert name.startswith("/T4") or (name == "/SCOPE.MOD" and c == 1), name
             if c == 1 and name not in self.files:
                 return 4
             self.opened[a] = name
@@ -121,9 +124,10 @@ class Rig:
         if f in (0x59F7C, 0x5A1D4):
             name = self.opened[a]
             if f == 0x59F7C:
-                if len(self.files[name]) != c:
-                    return 1
-                self.mem.mem_write(b, self.files[name])
+                # FatFs may return FR_OK and a short count at EOF.
+                c = min(c, len(self.files[name]))
+                if c:
+                    self.mem.mem_write(b, self.files[name][:c])
             else:
                 if self.failure:
                     return 1
@@ -242,9 +246,9 @@ def demo():
             assert m.tap(206, 184)
         m.display(name)
         print(name, "OK")
-    assert m.tap(635, 76)
+    assert m.tap(104, 81) and m.r(0x430606dc, 'I') == 1
     m.display("window")
-    assert m.tap(780, 180)
+    assert m.tap(780, 180) and m.r(0x430606dc, 'I') == 2
     m.display("meter")
     assert abs(m.r(0x43060730, "d") - 2.0) < 0.0001
     assert m.tap(763, 562)

@@ -29,10 +29,13 @@ class Generator(Bench):
         self.fake(0x4A0B0, self.job)  # external SMEC, after the firmware's job cache
 
         def flash(chip, offset, dst, size):
-            assert (chip, offset, dst, size) == (0, 0x7A000, EXT, END - EXT)
-            self.m.mem_write(dst, image[DISK : DISK + size])
+            assert not chip and EXT <= dst < dst + size <= END and size < 65536
+            assert offset == 0x7A000 + dst - EXT
+            i = DISK + dst - EXT
+            self.m.mem_write(dst, image[i:i + size])
 
         self.fake(0x43620, flash)
+        self.fake(0x59B8C, lambda *_: 4)  # No optional module on the virtual card.
         self.w(0x42E68AE0, "I", 0x5A5555A5)  # Factory testing already completed.
         self.call(0x3E738)
         self.call(0x3ED28)

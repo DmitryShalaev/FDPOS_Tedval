@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { crc32 } from "node:zlib";
-import { compare, markers } from "../web/bode-analysis.mjs";
+import { compare, markers, groupDelay, loopMargins, relativeResponse } from "../web/bode-analysis.mjs";
 import { waveHistory } from "../web/bode-view.mjs";
 import { runSweep, simulation } from "../web/bode-session.mjs";
 import { checkProbe } from "../web/bode-generator.mjs";
@@ -27,8 +27,66 @@ test("paired waveform export applies both independent scales and identifies simu
     hz: 1000, rate: 10000, scale1: .25, scale2: .5, zero1: 10, zero2: 16 };
   assert.match(encodeWave(pair, "external"), /Time_s;CH1_V;CH2_V;CH1_Q6;CH2_Q6\r\n0;0;2;10;20\r\n0.0001;1;-2;14;12/);
   assert.match(encodeWave(pair, "demo"), /SIMULATED/);
+  const wave = encodeWave({ ...pair, boxcar: 12, reading: { measuredHz: 999.5, acCorrection: 1.05 } }, "usb");
+  assert.match(wave, /CH1_zero_Q6=10; CH1_scale_V_per_Q6=0.25; CH2_zero_Q6=16; CH2_scale_V_per_Q6=0.5/);
+  assert.match(wave, /Boxcar_samples=12; Measured_Hz=999.5; AC_amplitude_correction=1.05/);
+  assert.match(wave, /0;0;2;10;20\r\n0.0001;1;-2;14;12/);
   assert.throws(() => encodeWave(pair, "table"));
   assert.throws(() => encodeWave({ ...pair, ch2: [0] }, "usb"));
+  assert.throws(() => encodeWave({ ...pair, ch2: ["=1+1", 0] }, "usb"));
+  assert.throws(() => encodeWave({ ...pair, reading: { acCorrection: Infinity } }, "usb"));
+  assert.throws(() => encodeWave({ ...pair, boxcar: "4" }, "usb"));
+});
+
+test("sweep scheduling preserves repeated measurements and stops at the first rejection", async () => {
+  const demo = simulation("flat"), signal = new AbortController().signal;
+  const pair = await demo.capture(1000, { vpp: 1 }, false, signal);
+  const missing = { ...pair, ch2: new Uint16Array(pair.ch2.length) };
+  for (const [averages, count, fail] of [[undefined, 4], ["auto", 4], [1, 1], [2, 2], [32, 32], [32, 5, true], ["auto", 3, true]]) {
+    let seen = 0, stops = 0;
+    const config = { from: 1000, vpp: 1, averages };
+    const source = {
+      async capture(hz, settings, repeat) {
+        assert.equal(hz, 1000);
+        assert.equal(settings.vpp, 1);
+        assert.equal(repeat, seen > 0);
+        assert.ok(++seen <= count);
+        return fail && seen === count ? missing : pair;
+      },
+      async stop() { ++stops; }
+    };
+    const [point] = await runSweep(source, config, { signal,
+      onProgress: () => { config.vpp = 5; config.averages = 1; } });
+    assert.equal(stops, 1);
+    assert.equal(point.count, count);
+    assert.equal(point.code, fail ? 1 : 0);
+    if (count > 1 && !fail) assert.equal(point.phaseSd, 0);
+  }
+  await assert.rejects(runSweep({ capture: assert.fail, stop: assert.fail }, { from: 1000, averages: 3 },
+    { signal }), /averaging/);
+});
+
+test("overlapping sweeps cannot stop each other, even when aborted inside callbacks", async () => {
+  const demo = simulation("flat"), config = { from: 1000, vpp: 1, averages: 1 };
+  const signal = new AbortController().signal;
+  let stops = 0, captures = 0;
+  const source = {
+    async capture(...args) { ++captures; return demo.capture(...args); },
+    async stop() { ++stops; }
+  };
+  const job = runSweep(source, config, { signal });
+  await assert.rejects(runSweep(source, config, { signal }), /уже запущен/);
+  await job;
+  assert.deepEqual([captures, stops], [1, 1]);
+  for (const callback of ["onProgress", "onPoint"]) {
+    const cancel = new AbortController();
+    await assert.rejects(runSweep(source, config, { signal: cancel.signal,
+      [callback]: () => cancel.abort() }), { name: "AbortError" });
+    assert.equal(captures, callback === "onPoint" ? 2 : 1);
+  }
+  assert.equal(stops, 3);
+  await runSweep(source, config, { signal });
+  assert.deepEqual([captures, stops], [3, 4]);
 });
 
 test("the selected waveform and DC display use the same capture, independently of averaging", async () => {
@@ -79,6 +137,10 @@ test("waveform cache evicts by byte count, keeps exact paired records and sorts 
   assert.deepEqual(history.frequencies(), [100, 500, 1000]);
   assert.equal(history.get(10), undefined);
   assert.equal(history.get(500), pair);
+  history.add(500, { ch1: new Uint16Array(5), ch2: new Uint16Array(5) });
+  assert.deepEqual(history.frequencies(), [100, 1000]);
+  assert.equal(history.get(500), undefined);
+  assert.throws(() => waveHistory(-1));
   history.clear();
   assert.deepEqual(history.frequencies(), []);
 });
@@ -217,6 +279,54 @@ test("comparison exports the same deltas and outcomes as the analysis engine", (
   const withDemo = { ...pass, referenceSource: "demo" };
   assert.match(encodeReport([sample], config, markers([sample]), withDemo), /Reference_source=demo; SIMULATED/);
   assert.match(encodeCsv([sample], { ...config, partial: true }), /Partial_sweep=true/);
+});
+
+test("optional group delay in CSV and reports keeps gaps blank and leaves JSON unchanged", () => {
+  const points = [point(100, 1, -178), point(200, 1, 180), point(300, 1, 178), gap, point(2000, 0, 90)];
+  const json = encodeReference(points, config);
+  const comparison = compare(points, points, config);
+  const m = markers(points);
+  assert.doesNotMatch(encodeCsv(points, config, m), /Group_delay/);
+  m.delays = groupDelay(points);
+  const csv = encodeCsv(points, config, m, comparison);
+  const report = encodeReport(points, config, m, comparison);
+  const table = csv.slice(csv.indexOf("Index;"));
+  assert.ok(report.endsWith(table.replaceAll(";", "\t")));
+  const lines = table.trimEnd().split("\r\n");
+  assert.ok(lines[0].endsWith(";Result;Group_delay_s"));
+  assert.deepEqual(lines.slice(1).map(s => s.split(";").at(-1)), ["", String(2 / 36000), "", "", ""]);
+  assert.equal(encodeReference(points, config), json);
+  assert.throws(() => encodeCsv(points, config, { ...m, delays: [0] }));
+  assert.throws(() => encodeCsv(points, config, { ...m, delays: [null, 0, 1, null, null] }));
+});
+
+test("native gain alone contributes to bandwidth, never to phase calculations", () => {
+  const series = [point(10, -5, -170), { hz: 100, gain: 1, code: 7, phase: null }, point(1000, -5, -194)];
+  const c = { from: 10, to: 1000, source: "table", points: 3, spacing: "log", vpp: 1, gainTol: 0.1, phaseTol: 1 };
+  const m = markers(series);
+  assert.equal(m.peak, 1);
+  assert.equal(m.resonance, true);
+  assert.equal(markers(series, "cursor", 1).reference, 1);
+  const left = Math.sqrt(1000), right = Math.sqrt(100000);
+  assert.ok(Math.abs(m.levels[0].bw - (right - left)) < 1e-10);
+  assert.ok(Math.abs(m.q - 100 / (right - left)) < 1e-12);
+  m.delays = groupDelay(series, true);
+  assert.deepEqual(m.delays, [null, null, null]);
+  assert.deepEqual(loopMargins(series, true), []);
+  const cmp = compare(series, series, c);
+  assert.deepEqual(cmp.rows.map(r => r.status), ["PASS", "REJECTED", "PASS"]);
+  assert.equal(cmp.status, "FAIL");
+  const ref = decodeReference(encodeReference(series, c));
+  assert.deepEqual(ref.points, series);
+  assert.equal(compare([point(40, 0)], series, c).rows[0].status, "NO_REFERENCE");
+  assert.equal(relativeResponse(series, c, { ...ref, config: c }).matched, 2);
+  const csv = encodeCsv(series, c, m, cmp);
+  assert.match(csv, /Rejection_code_7=gain_only/);
+  const cells = csv.split("\r\n").find(s => s.startsWith("2;100;")).split(";");
+  assert.deepEqual([3, 4, 10, 15, 16].map(i => cells[i]), ["1", "", "7", "REJECTED", ""]);
+  assert.throws(() => encodeReference([series[1]], { source: "external" }));
+  for (const bad of [{ phase: 0 }, { gain: null }, { gain: 301 }])
+    assert.throws(() => encodeReference([{ ...series[1], ...bad }], c));
 });
 
 test("native table exports do not assume PC generator limits or invent acquisition settings", () => {

@@ -45,7 +45,7 @@ export function createPreview(canvas, notify, onPaint) {
     return { select, toggle, y };
   });
   let active, paused, shape, timer, tick, drag, offset, frequency;
-  let period, phase;
+  let period, phase, delay;
   function text(value, x, y, color = "#eee", align = "left", context = g) {
     context.font = "600 17px Arial, sans-serif";
     context.fillStyle = color;
@@ -57,10 +57,14 @@ export function createPreview(canvas, notify, onPaint) {
     g.fillRect(x, y, 54, 21);
     text(label, x + 27, y + 17, "#000", "center");
   }
-  // Arrows on the left point into the plot. Rotate the same shape for H and T.
-  function marker(label, x, y, color, angle = 0) {
+  // Test the painted silhouettes first, then the wider CH1/CH2 grip. H is on
+  // top, including when its off-screen arrow covers part of T.
+  const handles = [];
+  function marker(label, x, y, color, angle = 0, channel) {
+    y = Math.round(y);
+    handles.push({ x, y, angle, channel, axis: label === "H" ? "x" : label === "T" ? "t" : "y" });
     c.save();
-    c.translate(x, Math.round(y));
+    c.translate(x, y);
     c.rotate(angle);
     c.fillStyle = color;
     c.beginPath();
@@ -70,8 +74,36 @@ export function createPreview(canvas, notify, onPaint) {
     c.font = "bold 14px Arial";
     c.textAlign = "center";
     c.fillStyle = "#000";
-    c.fillText(label, x, Math.round(y) + 5);
+    c.fillText(label, x, y + 5);
   }
+  function handleAt({ x, y }) {
+    if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) return;
+    for (let i = handles.length - 1; i >= 0; --i) {
+      const handle = handles[i], u = x - handle.x, v = y - handle.y;
+      const down = handle.angle === Math.PI / 2;
+      const along = down ? v : handle.angle === Math.PI ? -u : u;
+      const across = Math.abs(down ? u : v);
+      if (along >= -9 && across <= 9 && along + across <= 14) return handle;
+    }
+    // Match the T10a grid. Hidden channels have no handle in this frame.
+    // Equal baselines can still be separated above and below their row.
+    const px = Math.floor(x), py = Math.floor(y);
+    if (px >= left && px < left + 72 && py >= top && py < bottom) {
+      let best, distance = 33;
+      for (const h of handles) {
+        if (h.axis !== "y") continue;
+        const d = Math.abs(py-h.y);
+        if (d < distance || (best && best.y === h.y && py > h.y)) {
+          best = h;
+          distance = d;
+        }
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+  const clampTrigger = y => Math.max(top + 10, Math.min(bottom - 10, y));
+  const triggerY = ch => clampTrigger(ch.base - ch.trigger * dy / Number(ch.select.value));
   // Cache the instrument readouts with the graticule. Only the traces and
   // position markers need repainting between changes of settings.
   function draw() {
@@ -87,6 +119,7 @@ export function createPreview(canvas, notify, onPaint) {
     for (const x of [266, 536, 766]) g.fillRect(x, 556, 4, 44);
     text("ДЕМО", 13, 28);
     text(paused ? "ПАУЗА" : "RUN", 87, 28, paused ? "#ff8c30" : "#00ff00");
+    if (delay) text("H   " + (delay < 0 ? "−" : "+") + unit(Math.abs(delay), "с"), 204, 28, "#62ee80");
     tag("GEN", cx - 74, 11, "#ff3080");
     text({ sine: "Синус", square: "Меандр", triangle: "Треугольник" }[shape], cx - 8, 28);
     const hz = frequency >= 1e6 ? [1e6, "МГц"] : frequency >= 1000 ? [1000, "кГц"] : [1, "Гц"];
@@ -118,8 +151,10 @@ export function createPreview(canvas, notify, onPaint) {
     const enabled = channels.filter(ch => ch.enabled);
     const clipped = enabled.some(ch => ch.center - ch.amplitude < top || ch.center + ch.amplitude > bottom);
     const names = channels.flatMap((ch, i) => ch.enabled ? ["CH" + (i + 1)] : []);
-    $("streamStats").textContent = !names.length ? "Включите CH1 или CH2" :
+    const source = enabled[0];
+    $("streamStats").textContent = !source ? "Включите CH1 или CH2" :
       clipped ? "Сигнал за границей · Нажмите «Авто»" :
+      source.trigger ? "Метка T · " + names[0] + " " + (source.trigger < 0 ? "−" : "+") + unit(Math.abs(source.trigger), "В") :
       names.join(" + ") + "   ·   10 × 8 делений";
     $("streamStats").classList.toggle("gain", clipped || !names.length);
     $("fitDemo").disabled = !names.length;
@@ -131,7 +166,8 @@ export function createPreview(canvas, notify, onPaint) {
     paint();
   }
   function valueAt(x, i) {
-    const s = Math.sin((x - cx) * 2 * Math.PI / period + offset + (i ? phase : 0));
+    const cycles = (x - cx) / period - (delay * frequency) % 1;
+    const s = Math.sin(cycles * 2 * Math.PI + offset + (i ? phase : 0));
     return shape === "sine" ? s : shape === "square" ? (s < 0 ? -1 : 1) : 2 / Math.PI * Math.asin(s);
   }
   function paint() {
@@ -160,12 +196,15 @@ export function createPreview(canvas, notify, onPaint) {
       c.stroke();
     }
     c.restore();
-    marker("H", cx, top + 10, "#00ff00", Math.PI / 2);
+    handles.length = 0;
     for (const [i, ch] of channels.entries()) {
-      if (ch.enabled) marker(String(i + 1), left + 10, ch.base, colors[i]);
+      if (ch.enabled) marker(String(i + 1), left + 10, ch.base, colors[i], 0, ch);
     }
     const source = channels.find(ch => ch.enabled);
-    if (source) marker("T", right - 10, source.base, "#a000ff", Math.PI);
+    if (source) marker("T", right - 10, triggerY(source), "#a000ff", Math.PI, source);
+    const h = cx + delay * dx / Number(time.value);
+    marker("H", Math.max(left+12, Math.min(right-12, h)), top+10, "#00ff00",
+      h < left+12 ? Math.PI : h > right-12 ? 0 : Math.PI / 2);
     if (source && dense) text("Уменьшите время на деление", cx, cy - 8, "#fff", "center", c);
     if (!source) text("Каналы выключены", cx, cy - 8, "#ddd", "center", c);
     onPaint();
@@ -176,6 +215,7 @@ export function createPreview(canvas, notify, onPaint) {
     draw();
   }
   function reset() {
+    delay = 0;
     frequency = 1000;
     freqUnit.value = "1";
     freq.value = frequency; time.value = "0.0002"; $("phaseShift").value = -60;
@@ -183,6 +223,7 @@ export function createPreview(canvas, notify, onPaint) {
       channels[i].y = baseline[i];
       channels[i].peak = i ? .3 : .75;
       channels[i].dc = 0;
+      channels[i].trigger = 0;
       $("amplitude" + (i + 1)).value = channels[i].peak * 2;
       $("bias" + (i + 1)).value = 0;
       select.value = i ? "0.2" : "0.5";
@@ -198,11 +239,13 @@ export function createPreview(canvas, notify, onPaint) {
   };
   // Keep the instrument's zero arrows independent of the DC component.
   $("fitDemo").onclick = () => {
+    delay = 0;
     fitTime();
     const both = channels.every(ch => ch.enabled);
     channels.forEach((ch, i) => {
       if (!ch.enabled) return;
       ch.y = both ? baseline[i] : 4;
+      ch.trigger = 0;
       const need = (Math.abs(ch.dc) + ch.peak) / (both ? 1.8 : 3.6);
       ch.select.selectedIndex = [...ch.select.options].findIndex(o => Number(o.value) >= need);
     });
@@ -243,42 +286,89 @@ export function createPreview(canvas, notify, onPaint) {
   time.onchange = $("phaseShift").oninput = () => draw();
   canvas.onwheel = e => {
     e.preventDefault();
-    const control = e.ctrlKey ? nearest(e)?.select : time;
+    const p = point(e);
+    const control = e.ctrlKey ? (handleAt(p)?.channel ?? nearest(p))?.select : time;
     if (!control) return;
     control.selectedIndex = Math.max(0, Math.min(control.length - 1, control.selectedIndex + Math.sign(e.deltaY)));
     draw();
   };
-  const pos = e => {
+  const point = e => {
     const box = canvas.getBoundingClientRect();
-    return (e.clientY - box.top) * canvas.height / box.height;
+    return {
+      x: (e.clientX - box.left) * canvas.width / box.width,
+      y: (e.clientY - box.top) * canvas.height / box.height
+    };
   };
-  function nearest(e) {
-    const box = canvas.getBoundingClientRect(), y = pos(e);
-    const x = (e.clientX - box.left) * canvas.width / box.width;
+  function nearest({x,y}) {
     if (y < top || y > bottom) return;
     let best, distance = Infinity;
     for (const [i, ch] of channels.entries()) {
       if (!ch.enabled) continue;
-      const line = x < 26 ? ch.base : ch.center - (period < 5 ? 0 : valueAt(x, i) * ch.amplitude);
+      const line = ch.center - (period < 5 ? 0 : valueAt(x, i) * ch.amplitude);
       const d = Math.abs(y - line);
       if (d < distance) { best = ch; distance = d; }
     }
     return best;
   }
+  // Same one-division edge strips and press-time latch as the T10 grid.
+  // The demo uses its own width; no synthetic motion goes to the USB peer.
+  function zone(p, handle = handleAt(p)) {
+    if (handle) return handle.axis;
+    const { x, y } = p;
+    if (y < top || y >= bottom || x < left || x >= right) return "";
+    const fromRight = right-1-Math.floor(x), fromTop = Math.floor(y)-top;
+    if (fromTop < dy && fromRight >= fromTop) return "x";
+    if (!channels.some(ch => ch.enabled)) return "";
+    return fromRight < dx ? "y" : "xy";
+  }
+  function cursor(axis) {
+    canvas.style.cursor = axis === "x" ? "ew-resize" : axis === "y" || axis === "t" ? "ns-resize" : axis ? "move" : "default";
+  }
   canvas.onpointerdown = e => {
-    if (!e.isPrimary || e.button !== 0 || drag) return;
-    const y = (pos(e) - top) / dy;
-    const channel = nearest(e);
-    if (!channel) return;
+    if (!active || !e.isPrimary || e.button !== 0 || drag) return;
+    const p = point(e), handle = handleAt(p), axis = zone(p, handle);
+    const channel = handle?.channel ?? nearest(p);
+    if (!axis || (!channel && axis !== "x")) return;
     canvas.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, channel, delta: channel.y - y };
+    drag = { id: e.pointerId, channel, axis, p, y: channel?.y, delay,
+      secondsPerPixel: Number(time.value) / dx, moving: axis === "xy" };
+    if (axis === "t") {
+      drag.level = channel.trigger;
+      drag.levelY = triggerY(channel);
+      drag.voltsPerPixel = Number(channel.select.value) / dy;
+    }
+    cursor(axis);
   };
-  canvas.onpointermove = e => {
+  function move(e) {
+    const p = point(e);
+    if (!drag) return cursor(zone(p));
     if (e.pointerId !== drag?.id) return;
-    drag.channel.y = Math.max(.1, Math.min(7.9, (pos(e) - top) / dy + drag.delta));
+    const u = p.x - drag.p.x, v = p.y - drag.p.y;
+    if (!drag.moving && Math.max(Math.abs(u), Math.abs(v)) < 6) return;
+    drag.moving = true;
+    if (drag.axis === "t") {
+      // The demo only models the marker. Store its voltage relative to
+      // the source zero, so changing gain never changes the chosen level.
+      const line = clampTrigger(drag.levelY + v);
+      drag.channel.trigger = line === drag.levelY ? drag.level : (drag.channel.base - line) * drag.voltsPerPixel;
+    } else {
+      if (drag.axis !== "y") delay = drag.delay + u * drag.secondsPerPixel;
+      if (drag.axis !== "x") drag.channel.y = Math.max(.1, Math.min(7.9, drag.y + v / dy));
+    }
     draw();
+  }
+  canvas.onpointermove = move;
+  canvas.onpointerup = e => {
+    if (drag?.id !== e.pointerId) return;
+    move(e);
+    drag = null;
+    cursor(zone(point(e)));
   };
-  canvas.onlostpointercapture = () => { drag = null; };
+  canvas.onlostpointercapture = canvas.onpointercancel = e => {
+    if (drag?.id !== e.pointerId) return;
+    drag = null;
+    cursor("");
+  };
   function update() {
     clearInterval(timer);
     draw();
@@ -296,5 +386,8 @@ export function createPreview(canvas, notify, onPaint) {
   reduced.addEventListener("change", update);
   document.addEventListener("visibilitychange", update);
   reset();
-  return (visible, hold) => { active = visible; paused = hold; update(); };
+  return (visible, hold) => {
+    if (!visible) { drag = null; cursor(""); }
+    active = visible; paused = hold; update();
+  };
 }

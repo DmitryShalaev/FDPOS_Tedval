@@ -11,7 +11,7 @@ static double sample(const struct conversion *c, const struct window *w, I64 x)
     I64 (*read)(const struct conversion *, unsigned) = (void *)0x4007a574;
     unsigned i = x >> 16;
     I64 a = read(c, i);
-    if (i + 1 < (unsigned)w->end)
+    if (((unsigned)x & 65520) && i + 1 < (unsigned)w->end)
         a += (read(c, i + 1) - a) * (((unsigned)x & 65535) >> 4) / 4096;
     /* VFPv3 converts one word at a time. Avoid importing the software
        floating-point library into this fixed-size ARM region. */
@@ -26,38 +26,40 @@ static I64 nearest(double x)
     return x < 0 ? -n : n;
 }
 
-/* Called only for a magnified view containing at most one sample center.
-   Integrate the one or two linear pieces without scanning every column.
-   There cannot be a measured cycle here. Pulse fields remain zero. */
-void zoom_values(I64 *out, const struct conversion *c, const struct window *w, unsigned divisor)
+/* Only for a short magnified view without a measured cycle. Integrate
+   the line drawn on the LCD at its knots, including fractional start
+   and end segments. Longer windows use the actual sample energy. */
+static void zoom_values(I64 *out, const struct conversion *c, const struct window *w,
+                        unsigned divisor, I64 left, I64 right)
 {
-    unsigned width = *(volatile unsigned short *)0x40544e70;
-    I64 left = w->position, right = left + (width - 2) * w->step;
-    if (left < w->first_q16)
-        left += (w->first_q16 - left + w->step - 1) / w->step * w->step;
-    if (right >= w->end_q16)
-        right -= (right - w->end_q16 + w->step) / w->step * w->step;
-    if (right < left)
-        return;
-    /* Integrate over the same quantized abscissae as the plotted samples. */
-    left &= ~15LL;
-    right &= ~15LL;
-    I64 knot = (left + 65535) & ~65535LL;
-    if (knot >= right)
-        knot = right;
     double scale = 1000.0 / divisor;
-    double a = sample(c, w, left) * scale;
-    double b = sample(c, w, right) * scale;
-    double mid = knot == right ? b : knot == left ? a : sample(c, w, knot) * scale;
-    double low = a < b ? a : b, high = a > b ? a : b;
-    if (mid < low) low = mid;
-    if (mid > high) high = mid;
-    double t = left == right ? 1 : (double)(unsigned)(knot - left) / (unsigned)(right - left);
-    double ms = t * a * (a + mid) + mid * mid + (1 - t) * b * (b + mid);
-    out[0] = nearest(high);
-    out[1] = nearest(low);
-    out[2] = nearest((t * a + mid + (1 - t) * b) * .5);
-    out[3] = nearest(__builtin_sqrt(ms / 3));
+    double a = sample(c, w, left);
+    double low = a, high = a, sum = 0, energy = 0;
+    for (I64 x = left; x < right; ) {
+        I64 next = (x | 65535LL) + 1;
+        if (next > right)
+            next = right;
+        double b = sample(c, w, next);
+        double length = (unsigned)(next - x);
+        if (b < low) low = b;
+        if (b > high) high = b;
+        sum += length * (a + b);
+        energy += length * (a*a + a*b + b*b);
+        a = b;
+        x = next;
+    }
+    out[0] = nearest(high * scale);
+    out[1] = nearest(low * scale);
+    if (left == right) {
+        out[2] = out[0];
+        out[3] = out[0] < 0 ? -out[0] : out[0];
+    } else {
+        double duration = (unsigned)(right - left);
+        out[2] = nearest(sum * scale / (2 * duration));
+        out[3] = nearest(__builtin_sqrt(energy / (3 * duration)) * scale);
+    }
     out[4] = -low > high ? out[1] : out[0];
     out[5] = out[0] - out[1];
 }
+
+#include "math_values.inc"
